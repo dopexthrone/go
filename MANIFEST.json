@@ -1,0 +1,147 @@
+{
+  "package": "blueprint-compiler-codex-bootstrap",
+  "generated_at": "2026-08-03T21:37:43.735276+00:00",
+  "file_count_excluding_manifest": 35,
+  "files": {
+    "AGENTS.md": {
+      "sha256": "a14b469d899f0c409afcbfa235f496e50e41a267dc9ca733709f152d2c72905b",
+      "bytes": 2109
+    },
+    "PROMPT.md": {
+      "sha256": "e93caacbd9bc3570ac6fd064e949ba280094069c40d2154be677669d7bb6839f",
+      "bytes": 4291
+    },
+    "README.md": {
+      "sha256": "905d4ff4e4f2eff9a1974a70468693432ce5851dbb82a6f0d1ce696b19b5025d",
+      "bytes": 1660
+    },
+    "architecture/01-system-boundary.md": {
+      "sha256": "55330752bff8101a8d31a076a5d81f0342139dfa09b520ec50a92940af89259c",
+      "bytes": 862
+    },
+    "architecture/02-pipeline.md": {
+      "sha256": "950799ce9fbc6919c6f8c838c5b21d026ace924903b434d1a856f6add2a651ff",
+      "bytes": 833
+    },
+    "architecture/03-authoritative-state.md": {
+      "sha256": "b0290ec9f63970d5d80ed38511506c269a9d9f4bd5275e7a30637758baac07c3",
+      "bytes": 732
+    },
+    "architecture/04-node-edge-model.md": {
+      "sha256": "9755ab78e5b3898ca9f3de4bee3cc94cb3b3cab1576eb529b3b591f9446f634f",
+      "bytes": 675
+    },
+    "architecture/05-decision-state.md": {
+      "sha256": "aa0add485d3733d38dc24fb4054ba28beb592c46266b3cbe660f7215fe3b2c5b",
+      "bytes": 636
+    },
+    "architecture/06-codex-integration.md": {
+      "sha256": "5f17533db8329cb7e2bbca553448dbf13bac94f7a04d1c4832fceee69f502ece",
+      "bytes": 690
+    },
+    "contracts/action-packet.md": {
+      "sha256": "835ad0ac1288913f8c6f31e420acba496745b9d57a77cce7101d53cc9d7002cc",
+      "bytes": 540
+    },
+    "contracts/goal-action.md": {
+      "sha256": "98bb955e25fd9817738b8f03ad20dfbbb255ae6d37f31b0eb7cf18beda85d0db",
+      "bytes": 903
+    },
+    "contracts/mcp-surface.md": {
+      "sha256": "ad82359eba9dd1e001724eb38108e6ce79eea2fc7e050433629e565d269788b9",
+      "bytes": 799
+    },
+    "contracts/validation.md": {
+      "sha256": "c399344650869aab88d8635aab92278bae49cc829f9be55f166b627eebcc0704",
+      "bytes": 761
+    },
+    "decisions/ADR-0001-codex-specific.md": {
+      "sha256": "270404cb3d66dba5505ad1bab682b87bcb8b37f957e362d850132ec4b98e95fa",
+      "bytes": 772
+    },
+    "decisions/ADR-0002-one-modular-compiler.md": {
+      "sha256": "ccb21e639868be3a3c838541558e342ecddf31c062cd6eeca0d2dd12cab490d4",
+      "bytes": 529
+    },
+    "decisions/ADR-0003-git-authoritative.md": {
+      "sha256": "34adbdd5495a9537cd418b263746d655550ad6ef475cf788a631dd62ee46641c",
+      "bytes": 572
+    },
+    "domain/tattoo-ai-os-validation.md": {
+      "sha256": "55f10571fd4c1e1018af8b1a084503d2c86cb5aebd10e7b18ec4cb112d876430",
+      "bytes": 1068
+    },
+    "milestones/M0.md": {
+      "sha256": "2294d5e619d88a3c8b07b084210653fe6cac4815730653f30c9d1bc533d49948",
+      "bytes": 2024
+    },
+    "milestones/M1.md": {
+      "sha256": "25bc50ec8694f44f1c40a3d4f54ec0cfbcbaa43abf8488ec39d5bbcb982f2cf3",
+      "bytes": 381
+    },
+    "milestones/M2.md": {
+      "sha256": "90e6e234bbc5c8ad6f83b2dff750b44dd8b3b8e8cacb82cab1ba76278ebe1b73",
+      "bytes": 347
+    },
+    "milestones/M3.md": {
+      "sha256": "9a8a5407be7986aa04a8131d67dfa34d89b35a86eaab0b934080ee4d67e4c76b",
+      "bytes": 341
+    },
+    "open-questions.md": {
+      "sha256": "87009a93c0bd8b5643ac37813d760925b0de0a74e1a88d3ee07a8a9386ac7b61",
+      "bytes": 943
+    },
+    "principles/01-core-invariants.md": {
+      "sha256": "6583f4e36aeeadcd8878d5f2240c3d3f27a8e161e0f84d4b1d4bd131b1430ff5",
+      "bytes": 807
+    },
+    "principles/02-decision-quality.md": {
+      "sha256": "ace0901f6dfcda4d4929a9edaa3db19f08b58a156a581c834c9b1e37c6b0a452",
+      "bytes": 894
+    },
+    "principles/03-expansion-and-commitment.md": {
+      "sha256": "286c76b72ecf94072734fef7a1d29d3f520265212b6528e88694b6bd0a27630b",
+      "bytes": 791
+    },
+    "principles/04-back-engineering.md": {
+      "sha256": "96cb829f228a4d4088a24e4fbd10bfbc157428bbdf3b8b55a0b00acf7831eb2e",
+      "bytes": 776
+    },
+    "sources/OFFICIAL-CODEX-SOURCES.md": {
+      "sha256": "559e9676a66dc365ea6c962e0def46a4333d261a76a5d996a2ee518284db387b",
+      "bytes": 907
+    },
+    "terms/bounded-action-v1.md": {
+      "sha256": "d569385cdecb7947130d21e04252f4441e6f50ec50e83322e0914d40b94bae4a",
+      "bytes": 662
+    },
+    "terms/compiled-decision-v1.md": {
+      "sha256": "9f381a51a9bda915ed03ec59caa1ad6c69a74f820b2c05a1803c7058a2d7efe0",
+      "bytes": 803
+    },
+    "terms/context-saturation-v1.md": {
+      "sha256": "e4f2222fbfa038532eb7553f5b6ad5c1ed4ce35c1430a1f0edb9d1440c20f397",
+      "bytes": 654
+    },
+    "terms/decision-bearing-phrase-v1.md": {
+      "sha256": "f77f1918924332d38abcd4ffc9c4571233a32f8052f8b03a6cb243044faa7d23",
+      "bytes": 642
+    },
+    "terms/possibility-space-v1.md": {
+      "sha256": "f61832430812f78f74f85fe6d9f16ade156c3c9192cefbfc92b8028ccf3673c0",
+      "bytes": 691
+    },
+    "terms/semantic-hole-v1.md": {
+      "sha256": "5c4af4ebdaf0bf4afba08c1b78bc27433721d1b73cdc8469a31042b12d3101f9",
+      "bytes": 627
+    },
+    "terms/semantic-term-v1.md": {
+      "sha256": "3e4f9b8025d6ef95480c55f8833518334694946bda30d6d8a3747fe416693b71",
+      "bytes": 1178
+    },
+    "terms/verified-one-shot-action-v1.md": {
+      "sha256": "c529273b3f5d50a90d5010fcf33bb590ce6ce14dbee327a3e6bcbf751f7b62fa",
+      "bytes": 690
+    }
+  }
+}
