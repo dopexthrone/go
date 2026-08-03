@@ -1,6 +1,8 @@
-//! Deterministic schema and accepted-baseline validation for M0.
+//! Deterministic semantic-source, graph, and accepted-baseline validation.
 
-use blueprint_domain::{GoalSource, SemanticTerm, TermId, TermRef, TermStatus, TermVersion};
+use blueprint_domain::{
+    EdgeId, GoalSource, GraphState, NodeRef, SemanticTerm, TermId, TermRef, TermStatus, TermVersion,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
@@ -78,6 +80,45 @@ pub enum ValidationError {
         id: TermId,
         /// Mutated semantic term version.
         version: TermVersion,
+    },
+    /// Two nodes claim the same exact graph identity.
+    #[error("duplicate graph node `{0}`")]
+    DuplicateNode(NodeRef),
+    /// Two graph edges claim the same stable identity.
+    #[error("duplicate graph edge `{0}`")]
+    DuplicateEdge(EdgeId),
+    /// A graph node omitted required human-readable content.
+    #[error("graph node `{node}` has empty required field `{field}`")]
+    EmptyGraphNodeField {
+        /// Node with incomplete source.
+        node: NodeRef,
+        /// Empty schema field.
+        field: &'static str,
+    },
+    /// An edge omitted its provenance-bearing rationale.
+    #[error("graph edge `{0}` has empty rationale")]
+    EmptyEdgeRationale(EdgeId),
+    /// An edge endpoint does not exist at its exact version.
+    #[error("graph edge `{edge}` references missing node `{node}`")]
+    MissingEdgeEndpoint {
+        /// Invalid edge.
+        edge: EdgeId,
+        /// Missing exact endpoint.
+        node: NodeRef,
+    },
+    /// An edge attempted to connect a node to itself.
+    #[error("graph edge `{edge}` is a self-edge on `{node}`")]
+    SelfEdge {
+        /// Invalid edge.
+        edge: EdgeId,
+        /// Repeated endpoint.
+        node: NodeRef,
+    },
+    /// Directed invalidation arcs did not admit an acyclic ordering.
+    #[error("dependency propagation contains a cycle involving {nodes:?}")]
+    DependencyCycle {
+        /// Canonically ordered nodes that remained after acyclic elimination.
+        nodes: Vec<NodeRef>,
     },
 }
 
@@ -168,6 +209,119 @@ pub fn validate_locked_terms(
     Ok(())
 }
 
+/// Validates graph identities, endpoint closure, required content, and acyclicity.
+pub fn validate_graph(graph: &GraphState) -> Result<(), ValidationError> {
+    let mut nodes = BTreeSet::new();
+    for node in &graph.nodes {
+        let reference = node.reference();
+        if !nodes.insert(reference.clone()) {
+            return Err(ValidationError::DuplicateNode(reference));
+        }
+        for (field, value) in [
+            ("title", node.title.as_str()),
+            ("statement", node.statement.as_str()),
+        ] {
+            if value.trim().is_empty() {
+                return Err(ValidationError::EmptyGraphNodeField {
+                    node: reference.clone(),
+                    field,
+                });
+            }
+        }
+    }
+
+    let mut edge_ids = BTreeSet::new();
+    let mut adjacency = nodes
+        .iter()
+        .cloned()
+        .map(|node| (node, BTreeSet::new()))
+        .collect::<BTreeMap<_, _>>();
+    let mut incoming = nodes
+        .iter()
+        .cloned()
+        .map(|node| (node, 0_u64))
+        .collect::<BTreeMap<_, _>>();
+
+    for edge in &graph.edges {
+        if !edge_ids.insert(edge.id.clone()) {
+            return Err(ValidationError::DuplicateEdge(edge.id.clone()));
+        }
+        if edge.rationale.trim().is_empty() {
+            return Err(ValidationError::EmptyEdgeRationale(edge.id.clone()));
+        }
+        if edge.from == edge.to {
+            return Err(ValidationError::SelfEdge {
+                edge: edge.id.clone(),
+                node: edge.from.clone(),
+            });
+        }
+        for endpoint in [&edge.from, &edge.to] {
+            if !nodes.contains(endpoint) {
+                return Err(ValidationError::MissingEdgeEndpoint {
+                    edge: edge.id.clone(),
+                    node: endpoint.clone(),
+                });
+            }
+        }
+        if let Some((upstream, dependent)) = edge.propagation_arc() {
+            let dependents = adjacency.get_mut(upstream).ok_or_else(|| {
+                ValidationError::MissingEdgeEndpoint {
+                    edge: edge.id.clone(),
+                    node: upstream.clone(),
+                }
+            })?;
+            if dependents.insert(dependent.clone()) {
+                let degree = incoming.get_mut(dependent).ok_or_else(|| {
+                    ValidationError::MissingEdgeEndpoint {
+                        edge: edge.id.clone(),
+                        node: dependent.clone(),
+                    }
+                })?;
+                *degree = degree.saturating_add(1);
+            }
+        }
+    }
+
+    validate_acyclic(&adjacency, &incoming)
+}
+
+fn validate_acyclic(
+    adjacency: &BTreeMap<NodeRef, BTreeSet<NodeRef>>,
+    incoming: &BTreeMap<NodeRef, u64>,
+) -> Result<(), ValidationError> {
+    let mut remaining = incoming.clone();
+    let mut ready = remaining
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(node, _)| node.clone())
+        .collect::<BTreeSet<_>>();
+    let mut visited = 0_usize;
+
+    while let Some(node) = ready.pop_first() {
+        visited = visited.saturating_add(1);
+        if let Some(dependents) = adjacency.get(&node) {
+            for dependent in dependents {
+                if let Some(degree) = remaining.get_mut(dependent) {
+                    *degree = degree.saturating_sub(1);
+                    if *degree == 0 {
+                        ready.insert(dependent.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if visited == remaining.len() {
+        return Ok(());
+    }
+    let nodes = remaining
+        .into_iter()
+        .filter(|(_, degree)| *degree > 0)
+        .map(|(node, _)| node)
+        .collect();
+    Err(ValidationError::DependencyCycle { nodes })
+}
+
 fn validate_required_term_fields(term: &SemanticTerm) -> Result<(), ValidationError> {
     for (field, value) in [
         ("title", term.title.as_str()),
@@ -238,8 +392,12 @@ fn canonical_term(term: &SemanticTerm) -> SemanticTerm {
 
 #[cfg(test)]
 mod tests {
-    use super::{ValidationError, validate_locked_terms, validate_registry};
-    use blueprint_domain::{SemanticTerm, TermId, TermStatus, TermVersion};
+    use super::{ValidationError, validate_graph, validate_locked_terms, validate_registry};
+    use blueprint_domain::{
+        EdgeId, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind,
+        NodeStatus, Relationship, SemanticTerm, SourceHash, SourceRef, TermId, TermStatus,
+        TermVersion,
+    };
 
     fn term(version: u32, definition: &str) -> Result<SemanticTerm, Box<dyn std::error::Error>> {
         Ok(SemanticTerm {
@@ -299,6 +457,84 @@ mod tests {
             validate_locked_terms(&[locked], &[unlocked]),
             Err(ValidationError::LockedTermUnlocked { .. })
         ));
+        Ok(())
+    }
+
+    fn graph_node(id: &str) -> Result<GraphNode, Box<dyn std::error::Error>> {
+        Ok(GraphNode {
+            id: NodeId::new(id)?,
+            version: TermVersion::new(1)?,
+            kind: NodeKind::Requirement,
+            status: NodeStatus::Current,
+            source: SourceRef::new(format!(".blueprint/graph/nodes/{id}.md"))?,
+            source_hash: SourceHash::new("a".repeat(64))?,
+            title: id.to_owned(),
+            statement: "A bounded assertion.".to_owned(),
+        })
+    }
+
+    fn graph_edge(
+        id: &str,
+        from: &GraphNode,
+        to: &GraphNode,
+    ) -> Result<GraphEdge, Box<dyn std::error::Error>> {
+        Ok(GraphEdge {
+            id: EdgeId::new(id)?,
+            relationship: Relationship::Requires,
+            from: from.reference(),
+            to: to.reference(),
+            invalidation: InvalidationDirection::FromTo,
+            source: SourceRef::new(format!(".blueprint/graph/edges/{id}.md"))?,
+            rationale: "The downstream node depends on the upstream node.".to_owned(),
+        })
+    }
+
+    #[test]
+    fn graph_rejects_missing_endpoints() -> Result<(), Box<dyn std::error::Error>> {
+        let upstream = graph_node("blueprint.requirement.upstream")?;
+        let missing = graph_node("blueprint.requirement.missing")?;
+        let graph = GraphState {
+            nodes: vec![upstream.clone()],
+            edges: vec![graph_edge("blueprint.edge.missing", &upstream, &missing)?],
+        };
+        assert!(matches!(
+            validate_graph(&graph),
+            Err(ValidationError::MissingEdgeEndpoint { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn graph_rejects_dependency_cycles() -> Result<(), Box<dyn std::error::Error>> {
+        let first = graph_node("blueprint.requirement.first")?;
+        let second = graph_node("blueprint.requirement.second")?;
+        let graph = GraphState {
+            nodes: vec![first.clone(), second.clone()],
+            edges: vec![
+                graph_edge("blueprint.edge.first-second", &first, &second)?,
+                graph_edge("blueprint.edge.second-first", &second, &first)?,
+            ],
+        };
+        assert!(matches!(
+            validate_graph(&graph),
+            Err(ValidationError::DependencyCycle { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn non_propagating_relationship_does_not_form_a_cycle() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let first = graph_node("blueprint.requirement.first")?;
+        let second = graph_node("blueprint.requirement.second")?;
+        let forward = graph_edge("blueprint.edge.first-second", &first, &second)?;
+        let mut informational = graph_edge("blueprint.edge.second-first", &second, &first)?;
+        informational.invalidation = InvalidationDirection::None;
+        let graph = GraphState {
+            nodes: vec![first, second],
+            edges: vec![forward, informational],
+        };
+        assert_eq!(validate_graph(&graph), Ok(()));
         Ok(())
     }
 }

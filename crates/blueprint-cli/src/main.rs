@@ -1,10 +1,16 @@
 //! Thin CLI adapter over deterministic Blueprint Compiler M0 operations.
 
 use blueprint_domain::{
-    DecisionPhrase, GoalId, GoalSource, GoalStatus, TermId, TermRef, TermVersion,
+    DecisionPhrase, GoalId, GoalSource, GoalStatus, NodeId, NodeRef, TermId, TermRef, TermVersion,
 };
-use blueprint_engine::{canonical_artifact_bytes, compile_project};
-use blueprint_source::{SourceError, initialize_project, load_project, load_terms_dir, write_goal};
+use blueprint_engine::{
+    canonical_artifact_bytes, canonical_graph_artifact_bytes, compile_graph, compile_project,
+    dependency_cone, invalidate_transitively, tests_for, unaffected_by,
+    validate_compilation_targets,
+};
+use blueprint_source::{
+    SourceError, initialize_project, load_graph, load_project, load_terms_dir, write_goal,
+};
 use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
 use clap::{Parser, Subcommand};
 use std::collections::BTreeSet;
@@ -13,11 +19,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use thiserror::Error;
 
+const M0_COMPILER_VERSION: &str = "0.1.0";
+const M1_COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[derive(Debug, Parser)]
 #[command(
     name = "blueprint",
     version,
-    about = "Deterministic Blueprint Compiler M0"
+    about = "Deterministic Blueprint Compiler M0 and M1"
 )]
 struct Cli {
     /// Repository root containing `.blueprint`.
@@ -43,6 +52,11 @@ enum Command {
     },
     /// Compile the complete M0 source tree to canonical JSON.
     Compile,
+    /// Compile and query the explicit M1 typed graph.
+    Graph {
+        #[command(subcommand)]
+        command: GraphCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -86,6 +100,39 @@ enum GoalCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum GraphCommand {
+    /// Compile the complete typed graph to canonical JSON.
+    Compile,
+    /// Return the exact transitive dependency cone of one changed node.
+    DependsOn {
+        /// Exact changed node reference in `node.id@version` form.
+        #[arg(long)]
+        changed: String,
+    },
+    /// Return nodes outside both the changed root and its dependency cone.
+    UnaffectedBy {
+        /// Exact changed node reference in `node.id@version` form.
+        #[arg(long)]
+        changed: String,
+    },
+    /// Return nodes explicitly connected to a requirement by `TESTS` edges.
+    TestsFor {
+        /// Exact requirement node reference in `node.id@version` form.
+        #[arg(long)]
+        requirement: String,
+    },
+    /// Apply transitive invalidation and emit the resulting graph artifact.
+    Invalidate {
+        /// Exact changed node reference in `node.id@version` form.
+        #[arg(long)]
+        changed: String,
+        /// Optional targets that must remain current for this command to succeed.
+        #[arg(long = "target")]
+        targets: Vec<String>,
+    },
+}
+
 #[derive(Debug, Error)]
 enum CliError {
     #[error(transparent)]
@@ -100,6 +147,8 @@ enum CliError {
     Version(#[from] blueprint_domain::VersionError),
     #[error("invalid exact term reference `{0}`; expected `term.id@positive-version`")]
     InvalidTermReference(String),
+    #[error("invalid exact node reference `{0}`; expected `node.id@positive-version`")]
+    InvalidNodeReference(String),
     #[error("decision phrase must not be empty")]
     EmptyPhrase,
     #[error("compiled goal `{0}` was not found")]
@@ -124,7 +173,7 @@ fn execute(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::Init => {
             initialize_project(&cli.root)?;
-            write_line("initialized .blueprint/terms and .blueprint/goals")
+            write_line("initialized semantic and graph source directories")
         }
         Command::Term {
             command: TermCommand::Validate { against },
@@ -188,7 +237,7 @@ fn execute(cli: Cli) -> Result<(), CliError> {
             command: GoalCommand::Compile { id },
         } => {
             let filter = id.map(GoalId::new).transpose()?;
-            let artifact = compile_project(load_project(&cli.root)?, env!("CARGO_PKG_VERSION"))?;
+            let artifact = compile_project(load_project(&cli.root)?, M0_COMPILER_VERSION)?;
             let goals = match filter.as_ref() {
                 Some(id) => artifact
                     .goals
@@ -208,8 +257,45 @@ fn execute(cli: Cli) -> Result<(), CliError> {
             write_bytes(&bytes)
         }
         Command::Compile => {
-            let artifact = compile_project(load_project(&cli.root)?, env!("CARGO_PKG_VERSION"))?;
+            let artifact = compile_project(load_project(&cli.root)?, M0_COMPILER_VERSION)?;
             write_bytes(&canonical_artifact_bytes(&artifact)?)
+        }
+        Command::Graph {
+            command: GraphCommand::Compile,
+        } => {
+            let artifact = compile_graph(load_graph(&cli.root)?, M1_COMPILER_VERSION)?;
+            write_bytes(&canonical_graph_artifact_bytes(&artifact)?)
+        }
+        Command::Graph {
+            command: GraphCommand::DependsOn { changed },
+        } => {
+            let graph = load_graph(&cli.root)?;
+            write_json(&dependency_cone(&graph, &parse_node_ref(&changed)?)?)
+        }
+        Command::Graph {
+            command: GraphCommand::UnaffectedBy { changed },
+        } => {
+            let graph = load_graph(&cli.root)?;
+            write_json(&unaffected_by(&graph, &parse_node_ref(&changed)?)?)
+        }
+        Command::Graph {
+            command: GraphCommand::TestsFor { requirement },
+        } => {
+            let graph = load_graph(&cli.root)?;
+            write_json(&tests_for(&graph, &parse_node_ref(&requirement)?)?)
+        }
+        Command::Graph {
+            command: GraphCommand::Invalidate { changed, targets },
+        } => {
+            let graph = load_graph(&cli.root)?;
+            let result = invalidate_transitively(&graph, &parse_node_ref(&changed)?)?;
+            let targets = targets
+                .iter()
+                .map(|target| parse_node_ref(target))
+                .collect::<Result<Vec<_>, CliError>>()?;
+            validate_compilation_targets(&result.graph, &targets)?;
+            let artifact = compile_graph(result.graph, M1_COMPILER_VERSION)?;
+            write_bytes(&canonical_graph_artifact_bytes(&artifact)?)
         }
     }
 }
@@ -223,6 +309,19 @@ fn parse_term_ref(value: &str) -> Result<TermRef, CliError> {
         .map_err(|_| CliError::InvalidTermReference(value.to_owned()))?;
     Ok(TermRef {
         id: TermId::new(id)?,
+        version: TermVersion::new(version)?,
+    })
+}
+
+fn parse_node_ref(value: &str) -> Result<NodeRef, CliError> {
+    let Some((id, version)) = value.rsplit_once('@') else {
+        return Err(CliError::InvalidNodeReference(value.to_owned()));
+    };
+    let version = version
+        .parse::<u32>()
+        .map_err(|_| CliError::InvalidNodeReference(value.to_owned()))?;
+    Ok(NodeRef {
+        id: NodeId::new(id)?,
         version: TermVersion::new(version)?,
     })
 }
@@ -253,6 +352,13 @@ fn required_cli_text(value: String, field: &'static str) -> Result<String, CliEr
 
 fn write_line(value: &str) -> Result<(), CliError> {
     let mut bytes = value.as_bytes().to_vec();
+    bytes.push(b'\n');
+    write_bytes(&bytes)
+}
+
+fn write_json(value: &impl serde::Serialize) -> Result<(), CliError> {
+    let mut bytes =
+        serde_json::to_vec(value).map_err(|error| CliError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     write_bytes(&bytes)
 }

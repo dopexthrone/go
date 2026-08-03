@@ -1,10 +1,12 @@
 //! Deterministic Markdown/TOML source parsing and canonical rendering.
 
 use blueprint_domain::{
-    DecisionPhrase, GoalId, GoalSource, GoalStatus, ProjectSource, SemanticTerm, TermId, TermRef,
-    TermStatus, TermVersion,
+    DecisionPhrase, EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
+    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, ProjectSource,
+    Relationship, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -58,6 +60,20 @@ pub enum SourceError {
     /// A semantic-source directory contained an unsupported file.
     #[error("unsupported semantic-source entry `{0}`; only Markdown files are allowed")]
     UnsupportedEntry(PathBuf),
+    /// A graph identity, path, or derived digest violated a domain invariant.
+    #[error(transparent)]
+    Identifier(#[from] IdentifierError),
+    /// A discovered graph source was not beneath the selected repository root.
+    #[error("graph source `{path}` is outside repository root `{root}`")]
+    SourceOutsideRoot {
+        /// Source path that could not be made repository-relative.
+        path: PathBuf,
+        /// Selected repository root.
+        root: PathBuf,
+    },
+    /// A repository-relative path could not be represented by the canonical UTF-8 schema.
+    #[error("graph source path `{0}` is not valid UTF-8")]
+    NonUtf8Source(PathBuf),
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +102,27 @@ struct RawDecisionPhrase {
     blocking: bool,
     term_id: Option<TermId>,
     term_version: Option<TermVersion>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphNodeFrontMatter {
+    id: NodeId,
+    version: TermVersion,
+    kind: NodeKind,
+    status: NodeStatus,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphEdgeFrontMatter {
+    id: EdgeId,
+    relationship: Relationship,
+    from_id: NodeId,
+    from_version: TermVersion,
+    to_id: NodeId,
+    to_version: TermVersion,
+    invalidation: InvalidationDirection,
 }
 
 struct ParsedTermBody {
@@ -281,6 +318,95 @@ pub fn render_goal(goal: &GoalSource) -> String {
     )
 }
 
+/// Parses one explicit graph node and binds it to canonical source bytes.
+pub fn parse_graph_node(input: &str, source: SourceRef) -> Result<GraphNode, SourceError> {
+    let (front_matter, body) = split_envelope(input)?;
+    let raw: GraphNodeFrontMatter =
+        toml::from_str(&front_matter).map_err(|error| SourceError::InvalidToml {
+            kind: "graph node",
+            message: error.to_string(),
+        })?;
+    let (title, statement) = parse_record_body(&body, "statement")?;
+    let mut node = GraphNode {
+        id: raw.id,
+        version: raw.version,
+        kind: raw.kind,
+        status: raw.status,
+        source,
+        source_hash: source_hash(b"")?,
+        title,
+        statement,
+    };
+    node.source_hash = source_hash(render_graph_node(&node).as_bytes())?;
+    Ok(node)
+}
+
+/// Renders one explicit graph node without its derived source path or hash.
+#[must_use]
+pub fn render_graph_node(node: &GraphNode) -> String {
+    format!(
+        "+++\nid = {}\nversion = {}\nkind = {}\nstatus = {}\n+++\n\n# {}\n\n{}\n",
+        toml_string(node.id.as_str()),
+        node.version.get(),
+        toml_string(node_kind(node.kind)),
+        toml_string(node_status(node.status)),
+        node.title.trim(),
+        node.statement.trim()
+    )
+}
+
+/// Parses one explicit graph edge from Markdown/TOML source.
+pub fn parse_graph_edge(input: &str, source: SourceRef) -> Result<GraphEdge, SourceError> {
+    let (front_matter, body) = split_envelope(input)?;
+    let raw: GraphEdgeFrontMatter =
+        toml::from_str(&front_matter).map_err(|error| SourceError::InvalidToml {
+            kind: "graph edge",
+            message: error.to_string(),
+        })?;
+    Ok(GraphEdge {
+        id: raw.id,
+        relationship: raw.relationship,
+        from: NodeRef {
+            id: raw.from_id,
+            version: raw.from_version,
+        },
+        to: NodeRef {
+            id: raw.to_id,
+            version: raw.to_version,
+        },
+        invalidation: raw.invalidation,
+        source,
+        rationale: required_text(body, "edge rationale")?,
+    })
+}
+
+/// Renders one explicit graph edge in canonical source form.
+#[must_use]
+pub fn render_graph_edge(edge: &GraphEdge) -> String {
+    format!(
+        concat!(
+            "+++\n",
+            "id = {}\n",
+            "relationship = {}\n",
+            "from_id = {}\n",
+            "from_version = {}\n",
+            "to_id = {}\n",
+            "to_version = {}\n",
+            "invalidation = {}\n",
+            "+++\n\n",
+            "{}\n"
+        ),
+        toml_string(edge.id.as_str()),
+        toml_string(relationship(edge.relationship)),
+        toml_string(edge.from.id.as_str()),
+        edge.from.version.get(),
+        toml_string(edge.to.id.as_str()),
+        edge.to.version.get(),
+        toml_string(invalidation_direction(edge.invalidation)),
+        edge.rationale.trim()
+    )
+}
+
 /// Loads and sorts all terms from a strict Markdown directory.
 pub fn load_terms_dir(path: &Path) -> Result<Vec<SemanticTerm>, SourceError> {
     let entries = sorted_markdown_entries(path)?;
@@ -312,10 +438,66 @@ pub fn load_project(root: &Path) -> Result<ProjectSource, SourceError> {
     })
 }
 
+/// Loads M0 semantic records plus explicit M1 graph records into typed graph state.
+pub fn load_graph(root: &Path) -> Result<GraphState, SourceError> {
+    let source_root = root.join(".blueprint");
+    let mut nodes = Vec::new();
+
+    for entry in sorted_markdown_entries(&source_root.join("terms"))? {
+        let input = read_to_string(&entry)?;
+        let term = parse_term(&input)?;
+        let source = repository_source_ref(root, &entry)?;
+        nodes.push(GraphNode {
+            id: NodeId::new(term.id.as_str())?,
+            version: term.version,
+            kind: NodeKind::SemanticTerm,
+            status: NodeStatus::Current,
+            source,
+            source_hash: source_hash(render_term(&term).as_bytes())?,
+            title: term.title,
+            statement: term.definition,
+        });
+    }
+
+    for entry in sorted_markdown_entries(&source_root.join("goals"))? {
+        let input = read_to_string(&entry)?;
+        let goal = parse_goal(&input)?;
+        let source = repository_source_ref(root, &entry)?;
+        nodes.push(GraphNode {
+            id: NodeId::new(goal.id.as_str())?,
+            version: goal.version,
+            kind: NodeKind::Goal,
+            status: NodeStatus::Current,
+            source,
+            source_hash: source_hash(render_goal(&goal).as_bytes())?,
+            title: goal.title,
+            statement: goal.outcome,
+        });
+    }
+
+    for entry in sorted_markdown_entries(&source_root.join("graph/nodes"))? {
+        let source = repository_source_ref(root, &entry)?;
+        nodes.push(parse_graph_node(&read_to_string(&entry)?, source)?);
+    }
+
+    let mut edges = sorted_markdown_entries(&source_root.join("graph/edges"))?
+        .into_iter()
+        .map(|entry| {
+            let source = repository_source_ref(root, &entry)?;
+            parse_graph_edge(&read_to_string(&entry)?, source)
+        })
+        .collect::<Result<Vec<_>, SourceError>>()?;
+    nodes.sort();
+    edges.sort();
+    Ok(GraphState { nodes, edges })
+}
+
 /// Creates the empty authoritative source directories without writing meaning.
 pub fn initialize_project(root: &Path) -> Result<(), SourceError> {
     create_dir_all(&root.join(".blueprint/terms"))?;
     create_dir_all(&root.join(".blueprint/goals"))?;
+    create_dir_all(&root.join(".blueprint/graph/nodes"))?;
+    create_dir_all(&root.join(".blueprint/graph/edges"))?;
     Ok(())
 }
 
@@ -411,18 +593,27 @@ fn parse_term_body(body: &str) -> Result<ParsedTermBody, SourceError> {
 }
 
 fn parse_goal_body(body: &str) -> Result<(String, String), SourceError> {
+    parse_record_body(body, "outcome")
+}
+
+fn parse_record_body(
+    body: &str,
+    statement_field: &'static str,
+) -> Result<(String, String), SourceError> {
     let normalized = body.trim();
     let mut lines = normalized.lines();
     let title = parse_title(lines.next())?;
-    let outcome_lines = lines
+    let statement_lines = lines
         .skip_while(|line| line.trim().is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    if outcome_lines.iter().any(|line| line.starts_with("## ")) {
-        return Err(SourceError::UnsupportedSection("goal body".to_owned()));
+    if statement_lines.iter().any(|line| line.starts_with("## ")) {
+        return Err(SourceError::UnsupportedSection(format!(
+            "{statement_field} body"
+        )));
     }
-    let outcome = required_text(outcome_lines.join("\n"), "outcome")?;
-    Ok((title, outcome))
+    let statement = required_text(statement_lines.join("\n"), statement_field)?;
+    Ok((title, statement))
 }
 
 fn parse_title(line: Option<&str>) -> Result<String, SourceError> {
@@ -507,6 +698,31 @@ fn create_dir_all(path: &Path) -> Result<(), SourceError> {
     })
 }
 
+fn repository_source_ref(root: &Path, path: &Path) -> Result<SourceRef, SourceError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| SourceError::SourceOutsideRoot {
+            path: path.to_owned(),
+            root: root.to_owned(),
+        })?;
+    let text = relative
+        .to_str()
+        .ok_or_else(|| SourceError::NonUtf8Source(relative.to_owned()))?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    SourceRef::new(text).map_err(SourceError::from)
+}
+
+fn source_hash(bytes: &[u8]) -> Result<SourceHash, SourceError> {
+    let digest = Sha256::digest(bytes);
+    let mut output = String::with_capacity(digest.len() * 2);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in digest {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    SourceHash::new(output).map_err(SourceError::from)
+}
+
 fn toml_string(value: &str) -> String {
     toml::Value::String(value.to_owned()).to_string()
 }
@@ -546,9 +762,67 @@ const fn goal_status(status: GoalStatus) -> &'static str {
     }
 }
 
+const fn node_kind(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::SemanticTerm => "semantic_term",
+        NodeKind::Goal => "goal",
+        NodeKind::Observation => "observation",
+        NodeKind::Outcome => "outcome",
+        NodeKind::ProofObligation => "proof_obligation",
+        NodeKind::Requirement => "requirement",
+        NodeKind::Decision => "decision",
+        NodeKind::DecisionAlternative => "decision_alternative",
+        NodeKind::ArchitectureComponent => "architecture_component",
+        NodeKind::Interface => "interface",
+        NodeKind::Invariant => "invariant",
+        NodeKind::Evaluation => "evaluation",
+        NodeKind::BuildObjective => "build_objective",
+        NodeKind::ActionPacket => "action_packet",
+        NodeKind::Execution => "execution",
+        NodeKind::RuntimeEvidence => "runtime_evidence",
+    }
+}
+
+const fn node_status(status: NodeStatus) -> &'static str {
+    match status {
+        NodeStatus::Current => "current",
+        NodeStatus::Stale => "stale",
+    }
+}
+
+const fn relationship(value: Relationship) -> &'static str {
+    match value {
+        Relationship::Governs => "GOVERNS",
+        Relationship::Requires => "REQUIRES",
+        Relationship::Enables => "ENABLES",
+        Relationship::Constrains => "CONSTRAINS",
+        Relationship::ConflictsWith => "CONFLICTS_WITH",
+        Relationship::Supports => "SUPPORTS",
+        Relationship::Contradicts => "CONTRADICTS",
+        Relationship::Tests => "TESTS",
+        Relationship::Implements => "IMPLEMENTS",
+        Relationship::Realizes => "REALIZES",
+        Relationship::Invalidates => "INVALIDATES",
+        Relationship::Supersedes => "SUPERSEDES",
+        Relationship::Produces => "PRODUCES",
+    }
+}
+
+const fn invalidation_direction(value: InvalidationDirection) -> &'static str {
+    match value {
+        InvalidationDirection::FromTo => "from_to",
+        InvalidationDirection::ToFrom => "to_from",
+        InvalidationDirection::None => "none",
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_goal, parse_term, render_goal, render_term};
+    use super::{
+        parse_goal, parse_graph_edge, parse_graph_node, parse_term, render_goal, render_graph_edge,
+        render_graph_node, render_term,
+    };
+    use blueprint_domain::SourceRef;
 
     const TERM: &str = r#"+++
 id = "language.semantic-term"
@@ -583,6 +857,31 @@ decision_phrases = [{ phrase = "reusable meaning", blocking = true, term_id = "l
 The repository compiles a goal.
 "#;
 
+    const GRAPH_NODE: &str = r#"+++
+id = "blueprint.requirement.demo"
+version = 1
+kind = "requirement"
+status = "current"
++++
+
+# Demo requirement
+
+The graph is explicit.
+"#;
+
+    const GRAPH_EDGE: &str = r#"+++
+id = "blueprint.edge.demo"
+relationship = "TESTS"
+from_id = "blueprint.evaluation.demo"
+from_version = 1
+to_id = "blueprint.requirement.demo"
+to_version = 1
+invalidation = "none"
++++
+
+The evaluation explicitly tests the requirement.
+"#;
+
     #[test]
     fn valid_term_parses_and_canonical_rendering_is_stable()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -606,6 +905,22 @@ The repository compiles a goal.
         let first = render_goal(&goal);
         let second = render_goal(&parse_goal(&first)?);
         assert_eq!(first, second);
+        Ok(())
+    }
+
+    #[test]
+    fn graph_records_round_trip_and_node_hash_binds_canonical_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let node_source = SourceRef::new(".blueprint/graph/nodes/demo.md")?;
+        let node = parse_graph_node(GRAPH_NODE, node_source.clone())?;
+        let rendered_node = render_graph_node(&node);
+        let reparsed_node = parse_graph_node(&rendered_node, node_source)?;
+        assert_eq!(node, reparsed_node);
+
+        let edge_source = SourceRef::new(".blueprint/graph/edges/demo.md")?;
+        let edge = parse_graph_edge(GRAPH_EDGE, edge_source.clone())?;
+        let rendered_edge = render_graph_edge(&edge);
+        assert_eq!(edge, parse_graph_edge(&rendered_edge, edge_source)?);
         Ok(())
     }
 }

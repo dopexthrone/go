@@ -69,13 +69,14 @@ dependencies = [
 
 [[package]]
 name = "blueprint-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blueprint-domain",
  "blueprint-engine",
  "blueprint-source",
  "blueprint-validation",
  "clap",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -83,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "blueprint-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -91,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "blueprint-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blueprint-domain",
  "blueprint-validation",
@@ -103,10 +104,11 @@ dependencies = [
 
 [[package]]
 name = "blueprint-source"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blueprint-domain",
  "serde",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml",
@@ -114,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "blueprint-validation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blueprint-domain",
  "thiserror",

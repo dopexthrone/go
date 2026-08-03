@@ -1,14 +1,14 @@
 //! Replaceable compile-time passes and deterministic M0 artifact formation.
 
 use blueprint_domain::{
-    GoalCompilation, GoalId, GoalReadiness, HoleReason, PassId, ProjectSource, ResolvedPhrase,
-    SemanticClosure, SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm,
-    TermId, TermVersion,
+    GoalCompilation, GoalId, GoalReadiness, GraphState, HoleReason, NodeRef, NodeStatus, PassId,
+    ProjectSource, Relationship, ResolvedPhrase, SemanticClosure, SemanticClosureClaim,
+    SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermVersion,
 };
-use blueprint_validation::{ValidationError, validate_goals, validate_registry};
+use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// Typed state passed between M0 compiler passes.
@@ -129,6 +129,15 @@ pub enum EngineError {
     /// Empty compiler version would make artifact identity unreconstructable.
     #[error("compiler version must not be empty")]
     EmptyCompilerVersion,
+    /// Typed graph validation failed before traversal or serialization.
+    #[error(transparent)]
+    GraphValidation(#[from] ValidationError),
+    /// A graph operation named a node that does not exist at the exact version.
+    #[error("graph node `{0}` was not found")]
+    UnknownGraphNode(NodeRef),
+    /// A stale target reached an operation requiring current graph state.
+    #[error("graph node `{0}` is stale and cannot compile")]
+    StaleCompilationTarget(NodeRef),
 }
 
 /// Ordered, duplicate-free collection of replaceable compiler passes.
@@ -454,6 +463,188 @@ pub fn canonical_artifact_bytes(artifact: &CompilationArtifact) -> Result<Vec<u8
     Ok(bytes)
 }
 
+#[derive(Serialize)]
+struct GraphArtifactPayload<'a> {
+    schema_version: u32,
+    compiler_version: &'a str,
+    nodes: &'a [blueprint_domain::GraphNode],
+    edges: &'a [blueprint_domain::GraphEdge],
+}
+
+/// Canonical, provenance-bearing result of deterministic M1 graph compilation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct GraphArtifact {
+    /// Graph artifact schema version.
+    pub schema_version: u32,
+    /// Compiler version included in artifact identity.
+    pub compiler_version: String,
+    /// Canonically ordered typed nodes.
+    pub nodes: Vec<blueprint_domain::GraphNode>,
+    /// Canonically ordered explicit edges.
+    pub edges: Vec<blueprint_domain::GraphEdge>,
+    /// Lowercase SHA-256 of the graph payload excluding this field.
+    pub artifact_hash: String,
+}
+
+/// Complete observable result of one transitive invalidation transition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvalidationResult {
+    /// Graph state with exactly the affected cone marked stale.
+    pub graph: GraphState,
+    /// Canonically ordered nodes whose status is governed by this invalidation.
+    pub stale_nodes: Vec<NodeRef>,
+}
+
+/// Validates, canonicalizes, and hashes one M1 graph state.
+pub fn compile_graph(
+    mut graph: GraphState,
+    compiler_version: &str,
+) -> Result<GraphArtifact, EngineError> {
+    if compiler_version.trim().is_empty() {
+        return Err(EngineError::EmptyCompilerVersion);
+    }
+    validate_graph(&graph)?;
+    graph.nodes.sort();
+    graph.edges.sort();
+    let payload = GraphArtifactPayload {
+        schema_version: 1,
+        compiler_version,
+        nodes: &graph.nodes,
+        edges: &graph.edges,
+    };
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    let artifact_hash = lowercase_hex(&Sha256::digest(payload_bytes));
+    Ok(GraphArtifact {
+        schema_version: 1,
+        compiler_version: compiler_version.to_owned(),
+        nodes: graph.nodes,
+        edges: graph.edges,
+        artifact_hash,
+    })
+}
+
+/// Serializes a graph artifact as compact canonical JSON with one trailing newline.
+pub fn canonical_graph_artifact_bytes(artifact: &GraphArtifact) -> Result<Vec<u8>, EngineError> {
+    let mut bytes = serde_json::to_vec(artifact)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Calculates every explicit transitive dependent of one exact changed node.
+pub fn dependency_cone(graph: &GraphState, changed: &NodeRef) -> Result<Vec<NodeRef>, EngineError> {
+    validate_graph(graph)?;
+    let nodes = graph
+        .nodes
+        .iter()
+        .map(blueprint_domain::GraphNode::reference)
+        .collect::<BTreeSet<_>>();
+    if !nodes.contains(changed) {
+        return Err(EngineError::UnknownGraphNode(changed.clone()));
+    }
+    let mut adjacency = BTreeMap::<NodeRef, BTreeSet<NodeRef>>::new();
+    for edge in &graph.edges {
+        if let Some((upstream, dependent)) = edge.propagation_arc() {
+            adjacency
+                .entry(upstream.clone())
+                .or_default()
+                .insert(dependent.clone());
+        }
+    }
+
+    let mut pending = adjacency.get(changed).cloned().unwrap_or_default();
+    let mut affected = BTreeSet::new();
+    while let Some(node) = pending.pop_first() {
+        if affected.insert(node.clone())
+            && let Some(dependents) = adjacency.get(&node)
+        {
+            pending.extend(dependents.iter().cloned());
+        }
+    }
+    Ok(affected.into_iter().collect())
+}
+
+/// Marks every and only node in the changed root's dependency cone stale.
+pub fn invalidate_transitively(
+    graph: &GraphState,
+    changed: &NodeRef,
+) -> Result<InvalidationResult, EngineError> {
+    let stale_nodes = dependency_cone(graph, changed)?;
+    let stale_set = stale_nodes.iter().cloned().collect::<BTreeSet<_>>();
+    let mut invalidated = graph.clone();
+    for node in &mut invalidated.nodes {
+        if stale_set.contains(&node.reference()) {
+            node.status = NodeStatus::Stale;
+        }
+    }
+    Ok(InvalidationResult {
+        graph: invalidated,
+        stale_nodes,
+    })
+}
+
+/// Returns every node outside a changed root and its dependency cone.
+pub fn unaffected_by(graph: &GraphState, changed: &NodeRef) -> Result<Vec<NodeRef>, EngineError> {
+    let affected = dependency_cone(graph, changed)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let mut unaffected = graph
+        .nodes
+        .iter()
+        .map(blueprint_domain::GraphNode::reference)
+        .filter(|node| node != changed && !affected.contains(node))
+        .collect::<Vec<_>>();
+    unaffected.sort();
+    Ok(unaffected)
+}
+
+/// Returns nodes explicitly connected to a requirement by `TESTS` edges.
+pub fn tests_for(graph: &GraphState, requirement: &NodeRef) -> Result<Vec<NodeRef>, EngineError> {
+    validate_graph(graph)?;
+    if !graph
+        .nodes
+        .iter()
+        .any(|node| node.reference() == *requirement)
+    {
+        return Err(EngineError::UnknownGraphNode(requirement.clone()));
+    }
+    let mut tests = BTreeSet::new();
+    for edge in &graph.edges {
+        if edge.relationship != Relationship::Tests {
+            continue;
+        }
+        if edge.to == *requirement {
+            tests.insert(edge.from.clone());
+        } else if edge.from == *requirement {
+            tests.insert(edge.to.clone());
+        }
+    }
+    Ok(tests.into_iter().collect())
+}
+
+/// Rejects any selected compilation target that is missing or stale.
+pub fn validate_compilation_targets(
+    graph: &GraphState,
+    targets: &[NodeRef],
+) -> Result<(), EngineError> {
+    validate_graph(graph)?;
+    let statuses = graph
+        .nodes
+        .iter()
+        .map(|node| (node.reference(), node.status))
+        .collect::<BTreeMap<_, _>>();
+    for target in targets {
+        let status = statuses
+            .get(target)
+            .ok_or_else(|| EngineError::UnknownGraphNode(target.clone()))?;
+        if *status == NodeStatus::Stale {
+            return Err(EngineError::StaleCompilationTarget(target.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn lowercase_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -468,13 +659,17 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
-        PassOutput, canonical_artifact_bytes, compile_project,
+        PassOutput, canonical_artifact_bytes, canonical_graph_artifact_bytes, compile_graph,
+        compile_project, dependency_cone, invalidate_transitively, tests_for, unaffected_by,
+        validate_compilation_targets,
     };
     use blueprint_domain::{
-        DecisionPhrase, GoalId, GoalReadiness, GoalSource, GoalStatus, PassId, ProjectSource,
-        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermStatus,
-        TermVersion,
+        DecisionPhrase, EdgeId, GoalId, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
+        GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind, NodeStatus, PassId,
+        ProjectSource, Relationship, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm,
+        SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
     };
+    use std::collections::BTreeSet;
 
     fn source(unresolved: bool) -> Result<ProjectSource, Box<dyn std::error::Error>> {
         let term_ref = TermRef {
@@ -655,6 +850,192 @@ mod tests {
             Box::new(IdentityPass { id }),
         ]);
         assert!(matches!(result, Err(EngineError::DuplicatePassId(_))));
+        Ok(())
+    }
+
+    fn graph_node(id: &str, kind: NodeKind) -> Result<GraphNode, Box<dyn std::error::Error>> {
+        Ok(GraphNode {
+            id: NodeId::new(id)?,
+            version: TermVersion::new(1)?,
+            kind,
+            status: NodeStatus::Current,
+            source: SourceRef::new(format!(".blueprint/graph/{id}.md"))?,
+            source_hash: SourceHash::new("a".repeat(64))?,
+            title: id.to_owned(),
+            statement: "Bounded graph meaning.".to_owned(),
+        })
+    }
+
+    fn graph_edge(
+        id: &str,
+        relationship: Relationship,
+        from: &GraphNode,
+        to: &GraphNode,
+        invalidation: InvalidationDirection,
+    ) -> Result<GraphEdge, Box<dyn std::error::Error>> {
+        Ok(GraphEdge {
+            id: EdgeId::new(id)?,
+            relationship,
+            from: from.reference(),
+            to: to.reference(),
+            invalidation,
+            source: SourceRef::new(format!(".blueprint/graph/edges/{id}.md"))?,
+            rationale: "Explicit graph connection.".to_owned(),
+        })
+    }
+
+    fn graph() -> Result<GraphState, Box<dyn std::error::Error>> {
+        let term = graph_node("blueprint.term.upstream", NodeKind::SemanticTerm)?;
+        let goal = graph_node("blueprint.goal.affected", NodeKind::Goal)?;
+        let decision = graph_node("blueprint.decision.affected", NodeKind::Decision)?;
+        let requirement = graph_node("blueprint.requirement.unaffected", NodeKind::Requirement)?;
+        let evaluation = graph_node("blueprint.evaluation.unaffected", NodeKind::Evaluation)?;
+        Ok(GraphState {
+            nodes: vec![
+                term.clone(),
+                goal.clone(),
+                decision.clone(),
+                requirement.clone(),
+                evaluation.clone(),
+            ],
+            edges: vec![
+                graph_edge(
+                    "blueprint.edge.term-goal",
+                    Relationship::Governs,
+                    &term,
+                    &goal,
+                    InvalidationDirection::FromTo,
+                )?,
+                graph_edge(
+                    "blueprint.edge.goal-decision",
+                    Relationship::Constrains,
+                    &goal,
+                    &decision,
+                    InvalidationDirection::FromTo,
+                )?,
+                graph_edge(
+                    "blueprint.edge.evaluation-requirement",
+                    Relationship::Tests,
+                    &evaluation,
+                    &requirement,
+                    InvalidationDirection::None,
+                )?,
+            ],
+        })
+    }
+
+    #[test]
+    fn graph_serialization_is_byte_identical_and_order_independent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ordered = graph()?;
+        let mut reversed = ordered.clone();
+        reversed.nodes.reverse();
+        reversed.edges.reverse();
+        let first = compile_graph(ordered, "0.2.0")?;
+        let second = compile_graph(reversed, "0.2.0")?;
+        assert_eq!(first.artifact_hash, second.artifact_hash);
+        assert_eq!(
+            canonical_graph_artifact_bytes(&first)?,
+            canonical_graph_artifact_bytes(&second)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dependency_cone_and_unaffected_query_are_exact() -> Result<(), Box<dyn std::error::Error>> {
+        let graph = graph()?;
+        let changed = graph.nodes[0].reference();
+        let cone = dependency_cone(&graph, &changed)?;
+        assert_eq!(
+            cone,
+            vec![
+                graph
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeKind::Decision)
+                    .ok_or("missing decision")?
+                    .reference(),
+                graph
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeKind::Goal)
+                    .ok_or("missing goal")?
+                    .reference(),
+            ]
+        );
+        let unaffected = unaffected_by(&graph, &changed)?;
+        assert_eq!(unaffected.len(), 2);
+        assert!(unaffected.iter().all(|reference| !cone.contains(reference)));
+        Ok(())
+    }
+
+    #[test]
+    fn transitive_invalidation_marks_only_cone_and_blocks_stale_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let graph = graph()?;
+        let changed = graph.nodes[0].reference();
+        let result = invalidate_transitively(&graph, &changed)?;
+        let actual_stale = result
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| node.status == NodeStatus::Stale)
+            .map(GraphNode::reference)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            actual_stale,
+            result.stale_nodes.iter().cloned().collect::<BTreeSet<_>>()
+        );
+        let stale_target = result.stale_nodes.first().ok_or("missing stale target")?;
+        assert!(matches!(
+            validate_compilation_targets(&result.graph, std::slice::from_ref(stale_target)),
+            Err(EngineError::StaleCompilationTarget(_))
+        ));
+        let current_target = result
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Requirement)
+            .ok_or("missing current target")?
+            .reference();
+        assert!(validate_compilation_targets(&result.graph, &[current_target]).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn tests_for_returns_explicit_test_relationship() -> Result<(), Box<dyn std::error::Error>> {
+        let graph = graph()?;
+        let requirement = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Requirement)
+            .ok_or("missing requirement")?
+            .reference();
+        let evaluation = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Evaluation)
+            .ok_or("missing evaluation")?
+            .reference();
+        assert_eq!(tests_for(&graph, &requirement)?, vec![evaluation]);
+        Ok(())
+    }
+
+    #[test]
+    fn source_change_changes_graph_artifact_and_restoration_reproduces_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let original_graph = graph()?;
+        let original = compile_graph(original_graph.clone(), "0.2.0")?;
+        let mut changed_graph = original_graph.clone();
+        changed_graph.nodes[0].source_hash = SourceHash::new("b".repeat(64))?;
+        let changed = compile_graph(changed_graph, "0.2.0")?;
+        let restored = compile_graph(original_graph, "0.2.0")?;
+        assert_ne!(original.artifact_hash, changed.artifact_hash);
+        assert_eq!(original.artifact_hash, restored.artifact_hash);
+        assert_eq!(
+            canonical_graph_artifact_bytes(&original)?,
+            canonical_graph_artifact_bytes(&restored)?
+        );
         Ok(())
     }
 }

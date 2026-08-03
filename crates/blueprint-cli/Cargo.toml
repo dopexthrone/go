@@ -14,6 +14,7 @@ blueprint-engine = { path = "../blueprint-engine" }
 blueprint-source = { path = "../blueprint-source" }
 blueprint-validation = { path = "../blueprint-validation" }
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

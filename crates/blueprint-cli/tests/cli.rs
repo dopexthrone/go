@@ -68,11 +68,74 @@ fn repository_compile_is_byte_for_byte_deterministic() -> Result<(), Box<dyn std
     );
     assert_eq!(first.stdout, second.stdout);
     let output = String::from_utf8(first.stdout)?;
+    assert!(output.contains("\"compiler_version\":\"0.1.0\""));
     assert!(output.contains("\"artifact_hash\""));
     assert!(output.contains("\"implementation_ready\""));
     assert!(output.contains(
         "\"semantic_closure\":{\"detected_holes\":0,\"inventory_status\":\"incomplete\",\"closure_claim\":\"provisional\"}"
     ));
+    Ok(())
+}
+
+#[test]
+fn graph_queries_and_stale_gate_are_observable() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let init = blueprint(temp.path(), &["init"])?;
+    assert!(init.status.success());
+    fs::write(
+        temp.path().join(".blueprint/terms/semantic-term-v1.md"),
+        term_source(),
+    )?;
+    fs::write(
+        temp.path().join(".blueprint/goals/demo-v1.md"),
+        goal_source(),
+    )?;
+    fs::write(
+        temp.path().join(".blueprint/graph/nodes/decision-v1.md"),
+        graph_node_source(),
+    )?;
+    fs::write(
+        temp.path().join(".blueprint/graph/edges/term-goal.md"),
+        term_goal_edge_source(),
+    )?;
+    fs::write(
+        temp.path().join(".blueprint/graph/edges/goal-decision.md"),
+        goal_decision_edge_source(),
+    )?;
+
+    let first = blueprint(temp.path(), &["graph", "compile"])?;
+    let second = blueprint(temp.path(), &["graph", "compile"])?;
+    assert!(first.status.success());
+    assert_eq!(first.stdout, second.stdout);
+    assert!(String::from_utf8_lossy(&first.stdout).contains("\"compiler_version\":\"0.2.0\""));
+
+    let cone = blueprint(
+        temp.path(),
+        &[
+            "graph",
+            "depends-on",
+            "--changed",
+            "language.semantic-term@1",
+        ],
+    )?;
+    assert!(cone.status.success());
+    let cone = String::from_utf8(cone.stdout)?;
+    assert!(cone.contains("blueprint.goal.demo"));
+    assert!(cone.contains("blueprint.decision.demo"));
+
+    let gated = blueprint(
+        temp.path(),
+        &[
+            "graph",
+            "invalidate",
+            "--changed",
+            "language.semantic-term@1",
+            "--target",
+            "blueprint.decision.demo@1",
+        ],
+    )?;
+    assert!(!gated.status.success());
+    assert!(String::from_utf8_lossy(&gated.stderr).contains("is stale and cannot compile"));
     Ok(())
 }
 
@@ -121,5 +184,49 @@ decision_phrases = [{ phrase = "semantic term", blocking = true, term_id = "lang
 # Demo
 
 A deterministic goal exists.
+"#
+}
+
+fn graph_node_source() -> &'static str {
+    r#"+++
+id = "blueprint.decision.demo"
+version = 1
+kind = "decision"
+status = "current"
++++
+
+# Demo decision
+
+The demo remains file-authoritative.
+"#
+}
+
+fn term_goal_edge_source() -> &'static str {
+    r#"+++
+id = "blueprint.edge.term-goal"
+relationship = "GOVERNS"
+from_id = "language.semantic-term"
+from_version = 1
+to_id = "blueprint.goal.demo"
+to_version = 1
+invalidation = "from_to"
++++
+
+The semantic term governs the demo goal.
+"#
+}
+
+fn goal_decision_edge_source() -> &'static str {
+    r#"+++
+id = "blueprint.edge.goal-decision"
+relationship = "CONSTRAINS"
+from_id = "blueprint.goal.demo"
+from_version = 1
+to_id = "blueprint.decision.demo"
+to_version = 1
+invalidation = "from_to"
++++
+
+The demo goal constrains the demo decision.
 "#
 }

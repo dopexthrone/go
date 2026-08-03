@@ -1,7 +1,7 @@
 # Blueprint Compiler
 
-This repository contains the seed context and the implemented M0 trusted-source compiler for
-**Blueprint Compiler**.
+This repository contains the seed context, signed M0 trusted-source compiler, and implemented
+M1 typed graph and transitive invalidation layer for **Blueprint Compiler**.
 
 Blueprint Compiler is a Codex-specific project system that converts human knowledge and desired outcomes into:
 
@@ -52,6 +52,36 @@ Signed-boundary provenance is defined in
 `f3f1e95`; the M0 implementation is derived from that baseline and `Cargo.lock` pins its
 dependencies.
 
+## M1 commands
+
+```sh
+cargo run -p blueprint-cli -- graph compile
+cargo run -p blueprint-cli -- graph depends-on --changed blueprint.transitive-invalidation@1
+cargo run -p blueprint-cli -- graph unaffected-by --changed blueprint.transitive-invalidation@1
+cargo run -p blueprint-cli -- graph tests-for --requirement blueprint.requirement.m1-typed-graph@1
+cargo run -p blueprint-cli -- graph invalidate --changed blueprint.transitive-invalidation@1
+```
+
+Semantic-term and goal nodes are derived from their canonical M0 records. Other typed nodes and
+every addressable edge are explicit under `.blueprint/graph/`. Edge relationship and invalidation
+direction are separate: `from_to`, `to_from`, or `none` decides propagation without relying on an
+English relationship label.
+
+The selected M1 reference change has this exact cone:
+
+```text
+blueprint.transitive-invalidation@1
+├── blueprint.goal.m1-typed-graph-invalidation@1
+└── blueprint.decision.m1-file-authoritative@1
+```
+
+Supplying either dependent as `--target` to `graph invalidate` exercises the stale compilation
+gate and returns a nonzero exit. The compiled M1 ontology, topology, invalidation law, and proof
+obligations are in [`docs/M1-COMPILED-DESIGN.md`](docs/M1-COMPILED-DESIGN.md).
+Requirement-by-requirement evidence is in
+[`docs/M1-COMPLETION.md`](docs/M1-COMPLETION.md), and signed-boundary provenance is defined in
+[`docs/releases/blueprint-m1-v0.2.0.md`](docs/releases/blueprint-m1-v0.2.0.md).
+
 ## Validation
 
 ```sh
@@ -60,8 +90,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-M0 uses no model client, network runtime, database, MCP server, Codex skill, hook, UI, code
-generator, or Tattoo AI OS dependency.
+M0 and M1 use no model client, network runtime, database, MCP server, Codex skill, hook, UI,
+code generator, or Tattoo AI OS dependency.
 
 ## Governing architecture
 
@@ -83,8 +113,8 @@ deterministic validators
 accepted Git state
 ```
 
-SQLite is a future rebuildable projection. It is not implemented in M0. Git-backed semantic
-records remain authoritative.
+SQLite is a future rebuildable projection. It is not implemented in M0 or M1. Git-backed
+semantic and graph records remain authoritative.
 
 ## Important distinction
 

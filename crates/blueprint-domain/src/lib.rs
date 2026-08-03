@@ -412,6 +412,401 @@ pub struct ProjectSource {
     pub goals: Vec<GoalSource>,
 }
 
+/// Stable graph-node identity.
+///
+/// Node IDs use the same registered hierarchical grammar as semantic terms and
+/// goals, but remain a distinct type so graph APIs cannot accept the wrong ID
+/// category accidentally.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct NodeId(String);
+
+impl NodeId {
+    /// Validates and constructs a graph-node identifier.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        validate_hierarchical_id("node", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Returns the canonical identifier text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for NodeId {
+    type Err = IdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+impl Serialize for NodeId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for NodeId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Stable graph-edge identity, distinct from the nodes it connects.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct EdgeId(String);
+
+impl EdgeId {
+    /// Validates and constructs a graph-edge identifier.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        validate_hierarchical_id("edge", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Returns the canonical identifier text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for EdgeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for EdgeId {
+    type Err = IdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+impl Serialize for EdgeId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for EdgeId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Exact identity of one graph-node version.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct NodeRef {
+    /// Stable graph-node ID.
+    pub id: NodeId,
+    /// Positive node version.
+    pub version: TermVersion,
+}
+
+impl fmt::Display for NodeRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}@{}", self.id, self.version)
+    }
+}
+
+/// Closed set of node categories authorized by the initial architecture.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    /// Registered semantic meaning.
+    SemanticTerm,
+    /// Desired outcome source.
+    Goal,
+    /// Evidence-bearing observation.
+    Observation,
+    /// Observable trusted result.
+    Outcome,
+    /// Condition whose evidence would prove an outcome or requirement.
+    ProofObligation,
+    /// Bounded system requirement.
+    Requirement,
+    /// Recorded implementation-bearing choice.
+    Decision,
+    /// Explicit alternative to a decision.
+    DecisionAlternative,
+    /// Replaceable structural subsystem.
+    ArchitectureComponent,
+    /// Typed subsystem boundary.
+    Interface,
+    /// Property that valid state must preserve.
+    Invariant,
+    /// Deterministic or empirical check.
+    Evaluation,
+    /// Bounded objective supplied to an implementation agent.
+    BuildObjective,
+    /// Portable action input for an executor.
+    ActionPacket,
+    /// One recorded execution.
+    Execution,
+    /// Evidence produced by a runtime execution.
+    RuntimeEvidence,
+}
+
+/// Closed relationship vocabulary from the authoritative node-edge model.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Relationship {
+    /// One node controls the meaning or validity of another.
+    Governs,
+    /// One node declares another necessary.
+    Requires,
+    /// One node makes another possible.
+    Enables,
+    /// One node bounds another.
+    Constrains,
+    /// Nodes record an explicit conflict.
+    ConflictsWith,
+    /// One node supplies support for another.
+    Supports,
+    /// One node records contradiction with another.
+    Contradicts,
+    /// One node tests another.
+    Tests,
+    /// One node implements another.
+    Implements,
+    /// One node realizes another.
+    Realizes,
+    /// One node explicitly invalidates another.
+    Invalidates,
+    /// One node replaces an earlier node without erasing it.
+    Supersedes,
+    /// One node produces another.
+    Produces,
+}
+
+/// Lifecycle state relevant to M1 graph compilation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    /// Node is eligible for compilation when the graph is otherwise valid.
+    Current,
+    /// Upstream change means the node must be revalidated before compilation.
+    Stale,
+}
+
+/// Explicit selection of whether and how change traverses an edge.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvalidationDirection {
+    /// Change at `from` propagates to `to`.
+    FromTo,
+    /// Change at `to` propagates to `from`.
+    ToFrom,
+    /// This relationship is queryable but does not propagate staleness.
+    None,
+}
+
+/// Canonical repository-relative source path.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SourceRef(String);
+
+impl SourceRef {
+    /// Constructs a non-empty normalized path that cannot escape its repository.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        let valid = !value.is_empty()
+            && !value.starts_with('/')
+            && !value.contains('\\')
+            && value
+                .split('/')
+                .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+        if !valid {
+            return Err(IdentifierError::InvalidFormat {
+                kind: "source path",
+                value,
+            });
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the canonical repository-relative path text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SourceRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Serialize for SourceRef {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceRef {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Lowercase SHA-256 binding a node to canonical source bytes.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SourceHash(String);
+
+impl SourceHash {
+    /// Constructs a source hash only from its canonical 64-character form.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        let valid = value.len() == 64
+            && value
+                .chars()
+                .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character));
+        if !valid {
+            return Err(IdentifierError::InvalidFormat {
+                kind: "source hash",
+                value,
+            });
+        }
+        Ok(Self(value))
+    }
+
+    /// Returns the lowercase hexadecimal digest.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SourceHash {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Serialize for SourceHash {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceHash {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+/// One typed and provenance-bound graph node.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct GraphNode {
+    /// Stable node ID.
+    pub id: NodeId,
+    /// Positive node version.
+    pub version: TermVersion,
+    /// Closed node category.
+    pub kind: NodeKind,
+    /// Current or invalidated lifecycle state.
+    pub status: NodeStatus,
+    /// Repository-relative authoritative source.
+    pub source: SourceRef,
+    /// Hash of canonical source bytes.
+    pub source_hash: SourceHash,
+    /// Human-readable node name.
+    pub title: String,
+    /// Bounded human-readable assertion represented by the node.
+    pub statement: String,
+}
+
+impl GraphNode {
+    /// Returns the node's exact identity.
+    #[must_use]
+    pub fn reference(&self) -> NodeRef {
+        NodeRef {
+            id: self.id.clone(),
+            version: self.version,
+        }
+    }
+}
+
+/// One explicit, addressable relationship and its propagation rule.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct GraphEdge {
+    /// Stable edge identity.
+    pub id: EdgeId,
+    /// Semantic relationship label.
+    pub relationship: Relationship,
+    /// Authored from endpoint.
+    pub from: NodeRef,
+    /// Authored to endpoint.
+    pub to: NodeRef,
+    /// Explicit invalidation propagation direction.
+    pub invalidation: InvalidationDirection,
+    /// Repository-relative edge source.
+    pub source: SourceRef,
+    /// Human-readable reason this relationship exists.
+    pub rationale: String,
+}
+
+impl GraphEdge {
+    /// Returns the exact upstream-to-dependent arc selected for invalidation.
+    #[must_use]
+    pub fn propagation_arc(&self) -> Option<(&NodeRef, &NodeRef)> {
+        match self.invalidation {
+            InvalidationDirection::FromTo => Some((&self.from, &self.to)),
+            InvalidationDirection::ToFrom => Some((&self.to, &self.from)),
+            InvalidationDirection::None => None,
+        }
+    }
+}
+
+/// Canonically sortable file-authoritative graph state.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GraphState {
+    /// Exact typed graph nodes.
+    pub nodes: Vec<GraphNode>,
+    /// Explicit typed graph edges.
+    pub edges: Vec<GraphEdge>,
+}
+
 fn validate_hierarchical_id(kind: &'static str, value: &str) -> Result<(), IdentifierError> {
     if value.is_empty() {
         return Err(IdentifierError::Empty);
@@ -438,7 +833,7 @@ fn is_lower_alphanumeric(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{GoalId, PassId, TermId, TermVersion};
+    use super::{GoalId, NodeId, PassId, SourceHash, SourceRef, TermId, TermVersion};
 
     #[test]
     fn typed_identifiers_reject_unregistered_forms() {
@@ -454,5 +849,16 @@ mod tests {
     fn version_zero_is_not_domain_state() {
         assert!(TermVersion::new(0).is_err());
         assert_eq!(TermVersion::new(1).map(TermVersion::get), Ok(1));
+    }
+
+    #[test]
+    fn graph_ids_paths_and_hashes_reject_unregistered_forms() {
+        assert!(NodeId::new("blueprint.outcome.m1").is_ok());
+        assert!(NodeId::new("Outcome M1").is_err());
+        assert!(SourceRef::new(".blueprint/graph/nodes/outcome.md").is_ok());
+        assert!(SourceRef::new("../outside.md").is_err());
+        assert!(SourceRef::new("/absolute.md").is_err());
+        assert!(SourceHash::new("a".repeat(64)).is_ok());
+        assert!(SourceHash::new("A".repeat(64)).is_err());
     }
 }
