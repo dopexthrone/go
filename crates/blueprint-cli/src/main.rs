@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use thiserror::Error;
 
 const M0_COMPILER_VERSION: &str = "0.1.0";
-const M1_COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const M1_COMPILER_VERSION: &str = "0.2.0";
 
 #[derive(Debug, Parser)]
 #[command(

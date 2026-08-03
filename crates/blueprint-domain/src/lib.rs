@@ -128,6 +128,58 @@ impl<'de> Deserialize<'de> for GoalId {
     }
 }
 
+/// Stable identity for one deterministic blocking question.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct QuestionId(String);
+
+impl QuestionId {
+    /// Validates and constructs a question identifier.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        validate_hierarchical_id("question", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Returns the canonical identifier text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for QuestionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for QuestionId {
+    type Err = IdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+impl Serialize for QuestionId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for QuestionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Stable compiler-pass identity.
 ///
 /// Values contain lowercase ASCII letters, digits, and single hyphen-separated
@@ -401,6 +453,122 @@ pub struct GoalCompilation {
     pub semantic_closure: SemanticClosure,
     /// Readiness derived solely from blocking holes.
     pub readiness: GoalReadiness,
+}
+
+/// One Codex-proposed decision-bearing phrase and optional exact term candidate.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SemanticCandidate {
+    /// Exact phrase proposed for inspection.
+    pub phrase: String,
+    /// Whether an unresolved phrase blocks readiness.
+    pub blocking: bool,
+    /// Exact registered meaning candidate, or none when Codex proposes an unresolved phrase.
+    pub term: Option<TermRef>,
+}
+
+/// Typed M2 proposal submitted through the lifecycle boundary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GoalProposal {
+    /// Stable desired-outcome identity.
+    pub id: GoalId,
+    /// Positive proposal version.
+    pub version: TermVersion,
+    /// Human-readable goal title.
+    pub title: String,
+    /// Desired observable outcome.
+    pub outcome: String,
+    /// Codex-proposed semantic candidates.
+    pub candidates: Vec<SemanticCandidate>,
+    /// Codex-proposed proof-obligation statements.
+    pub proof_obligations: Vec<String>,
+    /// Codex-proposed evidence requirements.
+    pub evidence_requirements: Vec<String>,
+    /// Codex-proposed failure states.
+    pub failure_states: Vec<String>,
+    /// Codex-proposed counterexamples.
+    pub counterexamples: Vec<String>,
+    /// Explicit assumptions retained for review.
+    pub assumptions: Vec<String>,
+}
+
+/// Deterministic disposition of one semantic candidate.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateDisposition {
+    /// Exact registered term reference was accepted.
+    Accepted,
+    /// Candidate supplied an unknown exact term reference.
+    RejectedCandidate,
+    /// Phrase remains intentionally unresolved.
+    PreservedHole,
+}
+
+/// Candidate disposition preserved in an M2 artifact.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateResolution {
+    /// Original phrase.
+    pub phrase: String,
+    /// Deterministic disposition.
+    pub disposition: CandidateDisposition,
+    /// Human-readable deterministic reason when not accepted.
+    pub reason: Option<String>,
+}
+
+/// One deterministic question capable of changing one compiled goal state.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BlockingQuestion {
+    /// Stable question identity.
+    pub id: QuestionId,
+    /// Goal whose state would change.
+    pub goal_id: GoalId,
+    /// Exact unresolved phrase.
+    pub phrase: String,
+    /// Focused question shown to the human.
+    pub question: String,
+    /// Exact registered candidates answerable for this phrase.
+    pub candidate_terms: Vec<TermRef>,
+}
+
+/// A derived M2 record that remains a proposal until a later milestone accepts it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DerivedGoalRecord {
+    /// Stable graph-shaped identity for the candidate record.
+    pub node: NodeRef,
+    /// Human-readable record title.
+    pub title: String,
+    /// Bounded candidate assertion.
+    pub statement: String,
+}
+
+/// Complete deterministic output of one M2 goal interaction.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GoalInteractionArtifact {
+    /// Goal-interaction artifact schema version.
+    pub schema_version: u32,
+    /// Compiler version included in artifact identity.
+    pub compiler_version: String,
+    /// Canonical goal source written by the lifecycle server.
+    pub goal_source: GoalSource,
+    /// Existing M0 semantic compilation for this goal.
+    pub goal_compilation: GoalCompilation,
+    /// Candidate dispositions.
+    pub candidate_resolutions: Vec<CandidateResolution>,
+    /// Candidate proof obligations.
+    pub proof_obligations: Vec<DerivedGoalRecord>,
+    /// Candidate evidence requirements.
+    pub evidence_requirements: Vec<DerivedGoalRecord>,
+    /// Candidate failure states.
+    pub failure_states: Vec<DerivedGoalRecord>,
+    /// Candidate counterexamples.
+    pub counterexamples: Vec<DerivedGoalRecord>,
+    /// Preserved assumptions.
+    pub assumptions: Vec<String>,
+    /// Goal and exact term nodes affected by this compilation.
+    pub affected_nodes: Vec<NodeRef>,
+    /// Focused unresolved questions.
+    pub blocking_questions: Vec<BlockingQuestion>,
+    /// Lowercase SHA-256 of canonical payload excluding this field.
+    pub artifact_hash: String,
 }
 
 /// Sorted semantic source state supplied to compiler passes.

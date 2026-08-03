@@ -1,9 +1,11 @@
 //! Replaceable compile-time passes and deterministic M0 artifact formation.
 
 use blueprint_domain::{
-    GoalCompilation, GoalId, GoalReadiness, GraphState, HoleReason, NodeRef, NodeStatus, PassId,
-    ProjectSource, Relationship, ResolvedPhrase, SemanticClosure, SemanticClosureClaim,
-    SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermVersion,
+    BlockingQuestion, CandidateDisposition, CandidateResolution, DerivedGoalRecord,
+    GoalCompilation, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
+    GraphState, HoleReason, NodeId, NodeRef, NodeStatus, PassId, ProjectSource, QuestionId,
+    Relationship, ResolvedPhrase, SemanticCandidate, SemanticClosure, SemanticClosureClaim,
+    SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -138,6 +140,41 @@ pub enum EngineError {
     /// A stale target reached an operation requiring current graph state.
     #[error("graph node `{0}` is stale and cannot compile")]
     StaleCompilationTarget(NodeRef),
+    /// M2 proposal or answer validation failed before an authoritative write.
+    #[error("invalid goal proposal field `{field}`")]
+    InvalidGoalProposalField {
+        /// Field that was empty or malformed.
+        field: &'static str,
+    },
+    /// One proposal repeated an exact phrase.
+    #[error("goal proposal repeats candidate phrase `{0}`")]
+    DuplicateCandidatePhrase(String),
+    /// The selected goal did not exist at its exact version.
+    #[error("goal `{id}@{version}` was not found")]
+    GoalNotFound {
+        /// Missing goal ID.
+        id: GoalId,
+        /// Missing goal version.
+        version: TermVersion,
+    },
+    /// The selected phrase did not remain an unresolved question.
+    #[error("goal `{goal}@{version}` has no unresolved phrase `{phrase}`")]
+    QuestionNotFound {
+        /// Goal ID.
+        goal: GoalId,
+        /// Goal version.
+        version: TermVersion,
+        /// Phrase requested for answer.
+        phrase: String,
+    },
+    /// An answer named a validly shaped but unregistered exact term.
+    #[error("answer term `{id}@{version}` is not registered")]
+    UnknownAnswerTerm {
+        /// Candidate term ID.
+        id: TermId,
+        /// Candidate term version.
+        version: TermVersion,
+    },
 }
 
 /// Ordered, duplicate-free collection of replaceable compiler passes.
@@ -645,6 +682,400 @@ pub fn validate_compilation_targets(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct GoalInteractionPayload<'a> {
+    schema_version: u32,
+    compiler_version: &'a str,
+    goal_source: &'a GoalSource,
+    goal_compilation: &'a GoalCompilation,
+    candidate_resolutions: &'a [CandidateResolution],
+    proof_obligations: &'a [DerivedGoalRecord],
+    evidence_requirements: &'a [DerivedGoalRecord],
+    failure_states: &'a [DerivedGoalRecord],
+    counterexamples: &'a [DerivedGoalRecord],
+    assumptions: &'a [String],
+    affected_nodes: &'a [NodeRef],
+    blocking_questions: &'a [BlockingQuestion],
+}
+
+/// Compiles a Codex proposal without allowing the proposal to bypass M0 validation.
+pub fn compile_goal_proposal(
+    mut project: ProjectSource,
+    proposal: GoalProposal,
+    compiler_version: &str,
+) -> Result<GoalInteractionArtifact, EngineError> {
+    if compiler_version.trim().is_empty() {
+        return Err(EngineError::EmptyCompilerVersion);
+    }
+    validate_proposal_text(&proposal)?;
+    let registry = project
+        .terms
+        .iter()
+        .map(SemanticTerm::reference)
+        .collect::<BTreeSet<_>>();
+    let candidates = if proposal.candidates.is_empty() {
+        vec![SemanticCandidate {
+            phrase: proposal.outcome.clone(),
+            blocking: true,
+            term: None,
+        }]
+    } else {
+        proposal.candidates.clone()
+    };
+    let mut seen_phrases = BTreeSet::new();
+    let mut governing_terms = BTreeSet::new();
+    let mut decision_phrases = Vec::with_capacity(candidates.len());
+    let mut candidate_resolutions = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let phrase = candidate.phrase.trim().to_owned();
+        if !seen_phrases.insert(phrase.clone()) {
+            return Err(EngineError::DuplicateCandidatePhrase(phrase));
+        }
+        let (term, disposition, reason) = match candidate.term {
+            Some(term) if registry.contains(&term) => {
+                governing_terms.insert(term.clone());
+                (Some(term), CandidateDisposition::Accepted, None)
+            }
+            Some(term) => (
+                None,
+                CandidateDisposition::RejectedCandidate,
+                Some(format!(
+                    "candidate term `{}@{}` is not registered; phrase remains unresolved",
+                    term.id, term.version
+                )),
+            ),
+            None => (
+                None,
+                CandidateDisposition::PreservedHole,
+                Some("no exact registered term was proposed".to_owned()),
+            ),
+        };
+        decision_phrases.push(blueprint_domain::DecisionPhrase {
+            phrase: phrase.clone(),
+            blocking: candidate.blocking,
+            term,
+        });
+        candidate_resolutions.push(CandidateResolution {
+            phrase,
+            disposition,
+            reason,
+        });
+    }
+    decision_phrases.sort_by(|left, right| {
+        (&left.phrase, &left.term, left.blocking).cmp(&(&right.phrase, &right.term, right.blocking))
+    });
+    candidate_resolutions.sort_by(|left, right| left.phrase.cmp(&right.phrase));
+    let goal_source = GoalSource {
+        id: proposal.id.clone(),
+        version: proposal.version,
+        status: blueprint_domain::GoalStatus::Draft,
+        title: proposal.title.trim().to_owned(),
+        outcome: proposal.outcome.trim().to_owned(),
+        governing_terms: governing_terms.into_iter().collect(),
+        decision_phrases,
+    };
+    project.goals.push(goal_source.clone());
+    let compiled = compile_project(project, "0.1.0")?;
+    let goal_compilation = compiled
+        .goals
+        .iter()
+        .find(|goal| goal.goal_id == proposal.id && goal.goal_version == proposal.version)
+        .cloned()
+        .ok_or_else(|| EngineError::GoalNotFound {
+            id: proposal.id.clone(),
+            version: proposal.version,
+        })?;
+
+    let proof_obligations = derived_records(
+        "proof-obligation",
+        "Candidate proof obligation",
+        &proposal.proof_obligations,
+        &proposal.outcome,
+        &proposal.id,
+        "The desired outcome can be demonstrated by deterministic evidence.",
+    )?;
+    let evidence_requirements = derived_records(
+        "evidence",
+        "Candidate evidence requirement",
+        &proposal.evidence_requirements,
+        &proposal.outcome,
+        &proposal.id,
+        "An observable result and its evidence are recorded.",
+    )?;
+    let failure_states = derived_records(
+        "failure",
+        "Candidate failure state",
+        &proposal.failure_states,
+        &proposal.outcome,
+        &proposal.id,
+        "The desired outcome cannot be trusted while a blocking semantic hole remains.",
+    )?;
+    let counterexamples = derived_records(
+        "counterexample",
+        "Candidate counterexample",
+        &proposal.counterexamples,
+        &proposal.outcome,
+        &proposal.id,
+        "A result that bypasses its blocking semantic meaning is not accepted.",
+    )?;
+    let assumptions = normalize_text_list(&proposal.assumptions, "assumptions")?;
+    let blocking_questions = blocking_questions(&goal_compilation, &registry)?;
+    let mut affected_nodes = vec![NodeRef {
+        id: NodeId::new(proposal.id.as_str())
+            .map_err(|error| EngineError::Serialization(error.to_string()))?,
+        version: proposal.version,
+    }];
+    for term in &goal_source.governing_terms {
+        affected_nodes.push(NodeRef {
+            id: NodeId::new(term.id.as_str())
+                .map_err(|error| EngineError::Serialization(error.to_string()))?,
+            version: term.version,
+        });
+    }
+    affected_nodes.sort();
+    affected_nodes.dedup();
+    let mut artifact = GoalInteractionArtifact {
+        schema_version: 1,
+        compiler_version: compiler_version.to_owned(),
+        goal_source,
+        goal_compilation,
+        candidate_resolutions,
+        proof_obligations,
+        evidence_requirements,
+        failure_states,
+        counterexamples,
+        assumptions,
+        affected_nodes,
+        blocking_questions,
+        artifact_hash: String::new(),
+    };
+    artifact.artifact_hash = goal_interaction_hash(&artifact)?;
+    Ok(artifact)
+}
+
+/// Answers one unresolved goal phrase with an exact registered term reference.
+pub fn answer_goal_question(
+    mut project: ProjectSource,
+    goal_id: GoalId,
+    goal_version: TermVersion,
+    phrase: &str,
+    answer: TermRef,
+    compiler_version: &str,
+) -> Result<GoalInteractionArtifact, EngineError> {
+    let registry = project
+        .terms
+        .iter()
+        .map(SemanticTerm::reference)
+        .collect::<BTreeSet<_>>();
+    if !registry.contains(&answer) {
+        return Err(EngineError::UnknownAnswerTerm {
+            id: answer.id,
+            version: answer.version,
+        });
+    }
+    let Some(index) = project
+        .goals
+        .iter()
+        .position(|goal| goal.id == goal_id && goal.version == goal_version)
+    else {
+        return Err(EngineError::GoalNotFound {
+            id: goal_id,
+            version: goal_version,
+        });
+    };
+    let mut goal = project.goals[index].clone();
+    let Some(candidate) = goal
+        .decision_phrases
+        .iter_mut()
+        .find(|candidate| candidate.phrase == phrase.trim() && candidate.term.is_none())
+    else {
+        return Err(EngineError::QuestionNotFound {
+            goal: goal_id,
+            version: goal_version,
+            phrase: phrase.to_owned(),
+        });
+    };
+    candidate.term = Some(answer.clone());
+    goal.governing_terms.push(answer);
+    goal.governing_terms.sort();
+    goal.governing_terms.dedup();
+    goal.decision_phrases.sort_by(|left, right| {
+        (&left.phrase, &left.term, left.blocking).cmp(&(&right.phrase, &right.term, right.blocking))
+    });
+    project.goals.remove(index);
+    compile_goal_proposal(project, proposal_from_goal(&goal), compiler_version)
+}
+
+/// Serializes a goal interaction artifact as compact canonical JSON with one trailing newline.
+pub fn canonical_goal_interaction_bytes(
+    artifact: &GoalInteractionArtifact,
+) -> Result<Vec<u8>, EngineError> {
+    let payload = GoalInteractionPayload {
+        schema_version: artifact.schema_version,
+        compiler_version: &artifact.compiler_version,
+        goal_source: &artifact.goal_source,
+        goal_compilation: &artifact.goal_compilation,
+        candidate_resolutions: &artifact.candidate_resolutions,
+        proof_obligations: &artifact.proof_obligations,
+        evidence_requirements: &artifact.evidence_requirements,
+        failure_states: &artifact.failure_states,
+        counterexamples: &artifact.counterexamples,
+        assumptions: &artifact.assumptions,
+        affected_nodes: &artifact.affected_nodes,
+        blocking_questions: &artifact.blocking_questions,
+    };
+    let mut bytes = serde_json::to_vec(&payload)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn goal_interaction_hash(artifact: &GoalInteractionArtifact) -> Result<String, EngineError> {
+    let payload = GoalInteractionPayload {
+        schema_version: artifact.schema_version,
+        compiler_version: &artifact.compiler_version,
+        goal_source: &artifact.goal_source,
+        goal_compilation: &artifact.goal_compilation,
+        candidate_resolutions: &artifact.candidate_resolutions,
+        proof_obligations: &artifact.proof_obligations,
+        evidence_requirements: &artifact.evidence_requirements,
+        failure_states: &artifact.failure_states,
+        counterexamples: &artifact.counterexamples,
+        assumptions: &artifact.assumptions,
+        affected_nodes: &artifact.affected_nodes,
+        blocking_questions: &artifact.blocking_questions,
+    };
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    Ok(lowercase_hex(&Sha256::digest(payload_bytes)))
+}
+
+fn validate_proposal_text(proposal: &GoalProposal) -> Result<(), EngineError> {
+    for (field, value) in [
+        ("title", proposal.title.as_str()),
+        ("outcome", proposal.outcome.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Err(EngineError::InvalidGoalProposalField { field });
+        }
+    }
+    for candidate in &proposal.candidates {
+        if candidate.phrase.trim().is_empty() {
+            return Err(EngineError::InvalidGoalProposalField {
+                field: "candidate.phrase",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn normalize_text_list(values: &[String], field: &'static str) -> Result<Vec<String>, EngineError> {
+    let mut normalized = Vec::with_capacity(values.len());
+    for value in values {
+        let value = value.trim().to_owned();
+        if value.is_empty() {
+            return Err(EngineError::InvalidGoalProposalField { field });
+        }
+        normalized.push(value);
+    }
+    normalized.sort();
+    normalized.dedup();
+    Ok(normalized)
+}
+
+fn derived_records(
+    prefix: &str,
+    title: &str,
+    values: &[String],
+    outcome: &str,
+    goal_id: &GoalId,
+    fallback: &str,
+) -> Result<Vec<DerivedGoalRecord>, EngineError> {
+    let normalized = if values.is_empty() {
+        vec![format!("{fallback} Outcome: {}", outcome.trim())]
+    } else {
+        normalize_text_list(values, "derived record")?
+    };
+    normalized
+        .into_iter()
+        .enumerate()
+        .map(|(index, statement)| {
+            let id = NodeId::new(format!(
+                "blueprint.{prefix}.{}.{}",
+                goal_id.as_str(),
+                index + 1
+            ))
+            .map_err(|error| EngineError::Serialization(error.to_string()))?;
+            Ok(DerivedGoalRecord {
+                node: NodeRef {
+                    id,
+                    version: TermVersion::new(1)
+                        .map_err(|error| EngineError::Serialization(error.to_string()))?,
+                },
+                title: format!("{title} {}", index + 1),
+                statement,
+            })
+        })
+        .collect()
+}
+
+fn blocking_questions(
+    goal: &GoalCompilation,
+    registry: &BTreeSet<TermRef>,
+) -> Result<Vec<BlockingQuestion>, EngineError> {
+    let mut holes = goal
+        .semantic_holes
+        .iter()
+        .filter(|hole| hole.blocking)
+        .collect::<Vec<_>>();
+    holes.sort_by(|left, right| left.phrase.cmp(&right.phrase));
+    holes
+        .into_iter()
+        .enumerate()
+        .map(|(index, hole)| {
+            let id = QuestionId::new(format!(
+                "blueprint.question.{}.{}",
+                goal.goal_id.as_str(),
+                index + 1
+            ))
+            .map_err(|error| EngineError::Serialization(error.to_string()))?;
+            Ok(BlockingQuestion {
+                id,
+                goal_id: goal.goal_id.clone(),
+                phrase: hole.phrase.clone(),
+                question: format!(
+                    "Which registered meaning should resolve `{}` for goal `{}`?",
+                    hole.phrase, goal.goal_id
+                ),
+                candidate_terms: registry.iter().cloned().collect(),
+            })
+        })
+        .collect()
+}
+
+fn proposal_from_goal(goal: &GoalSource) -> GoalProposal {
+    GoalProposal {
+        id: goal.id.clone(),
+        version: goal.version,
+        title: goal.title.clone(),
+        outcome: goal.outcome.clone(),
+        candidates: goal
+            .decision_phrases
+            .iter()
+            .map(|phrase| SemanticCandidate {
+                phrase: phrase.phrase.clone(),
+                blocking: phrase.blocking,
+                term: phrase.term.clone(),
+            })
+            .collect(),
+        proof_obligations: Vec::new(),
+        evidence_requirements: Vec::new(),
+        failure_states: Vec::new(),
+        counterexamples: Vec::new(),
+        assumptions: Vec::new(),
+    }
+}
+
 fn lowercase_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -659,15 +1090,17 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
-        PassOutput, canonical_artifact_bytes, canonical_graph_artifact_bytes, compile_graph,
-        compile_project, dependency_cone, invalidate_transitively, tests_for, unaffected_by,
-        validate_compilation_targets,
+        PassOutput, answer_goal_question, canonical_artifact_bytes,
+        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes, compile_goal_proposal,
+        compile_graph, compile_project, dependency_cone, invalidate_transitively, tests_for,
+        unaffected_by, validate_compilation_targets,
     };
     use blueprint_domain::{
-        DecisionPhrase, EdgeId, GoalId, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
-        GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind, NodeStatus, PassId,
-        ProjectSource, Relationship, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm,
-        SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        CandidateDisposition, DecisionPhrase, EdgeId, GoalId, GoalProposal, GoalReadiness,
+        GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId,
+        NodeKind, NodeStatus, PassId, ProjectSource, Relationship, SemanticCandidate,
+        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
+        TermRef, TermStatus, TermVersion,
     };
     use std::collections::BTreeSet;
 
@@ -850,6 +1283,131 @@ mod tests {
             Box::new(IdentityPass { id }),
         ]);
         assert!(matches!(result, Err(EngineError::DuplicatePassId(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn goal_proposal_accepts_rejects_and_preserves_candidate_meanings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let known = TermRef {
+            id: TermId::new("language.semantic-term")?,
+            version: TermVersion::new(1)?,
+        };
+        let proposal = GoalProposal {
+            id: GoalId::new("blueprint.goal.interactive")?,
+            version: TermVersion::new(1)?,
+            title: "Interactive goal".to_owned(),
+            outcome: "A deterministic interactive result exists.".to_owned(),
+            candidates: vec![
+                SemanticCandidate {
+                    phrase: "known meaning".to_owned(),
+                    blocking: true,
+                    term: Some(known.clone()),
+                },
+                SemanticCandidate {
+                    phrase: "future meaning".to_owned(),
+                    blocking: true,
+                    term: Some(TermRef {
+                        id: TermId::new("language.future-meaning")?,
+                        version: TermVersion::new(1)?,
+                    }),
+                },
+                SemanticCandidate {
+                    phrase: "open meaning".to_owned(),
+                    blocking: true,
+                    term: None,
+                },
+            ],
+            proof_obligations: vec!["A deterministic proof exists.".to_owned()],
+            evidence_requirements: Vec::new(),
+            failure_states: Vec::new(),
+            counterexamples: Vec::new(),
+            assumptions: vec!["The source is available.".to_owned()],
+        };
+        let artifact = compile_goal_proposal(source(false)?, proposal, "0.3.0")?;
+        assert_eq!(
+            artifact.goal_compilation.readiness,
+            GoalReadiness::BlockedByMeaning
+        );
+        assert_eq!(artifact.blocking_questions.len(), 2);
+        assert!(
+            artifact
+                .candidate_resolutions
+                .iter()
+                .any(|candidate| candidate.disposition == CandidateDisposition::Accepted)
+        );
+        assert!(
+            artifact
+                .candidate_resolutions
+                .iter()
+                .any(|candidate| candidate.disposition == CandidateDisposition::RejectedCandidate)
+        );
+        assert!(
+            artifact
+                .candidate_resolutions
+                .iter()
+                .any(|candidate| candidate.disposition == CandidateDisposition::PreservedHole)
+        );
+        assert_eq!(
+            canonical_goal_interaction_bytes(&artifact)?,
+            canonical_goal_interaction_bytes(&artifact)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn answering_one_goal_question_recompiles_without_model_or_path_authority()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let proposal = GoalProposal {
+            id: GoalId::new("blueprint.goal.answer")?,
+            version: TermVersion::new(1)?,
+            title: "Answerable goal".to_owned(),
+            outcome: "A deterministic answer exists.".to_owned(),
+            candidates: vec![SemanticCandidate {
+                phrase: "open meaning".to_owned(),
+                blocking: true,
+                term: None,
+            }],
+            proof_obligations: Vec::new(),
+            evidence_requirements: Vec::new(),
+            failure_states: Vec::new(),
+            counterexamples: Vec::new(),
+            assumptions: Vec::new(),
+        };
+        let mut project = source(false)?;
+        let initial = compile_goal_proposal(project.clone(), proposal, "0.3.0")?;
+        project.goals.push(initial.goal_source.clone());
+        assert!(matches!(
+            answer_goal_question(
+                project.clone(),
+                GoalId::new("blueprint.goal.answer")?,
+                TermVersion::new(1)?,
+                "open meaning",
+                TermRef {
+                    id: TermId::new("language.missing")?,
+                    version: TermVersion::new(1)?,
+                },
+                "0.3.0"
+            ),
+            Err(EngineError::UnknownAnswerTerm { .. })
+        ));
+        let answered = answer_goal_question(
+            project,
+            GoalId::new("blueprint.goal.answer")?,
+            TermVersion::new(1)?,
+            "open meaning",
+            TermRef {
+                id: TermId::new("language.semantic-term")?,
+                version: TermVersion::new(1)?,
+            },
+            "0.3.0",
+        )?;
+        assert_eq!(
+            answered.goal_compilation.readiness,
+            GoalReadiness::ImplementationReady
+        );
+        assert!(answered.blocking_questions.is_empty());
+        assert_ne!(initial.artifact_hash, answered.artifact_hash);
         Ok(())
     }
 

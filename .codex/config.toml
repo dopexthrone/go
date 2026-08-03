@@ -1,0 +1,4 @@
+[mcp_servers.blueprint]
+command = "cargo"
+args = ["run", "--quiet", "-p", "blueprint-mcp", "--"]
+startup_timeout_sec = 10

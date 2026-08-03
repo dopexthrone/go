@@ -82,6 +82,29 @@ Requirement-by-requirement evidence is in
 [`docs/M1-COMPLETION.md`](docs/M1-COMPLETION.md), and signed-boundary provenance is defined in
 [`docs/releases/blueprint-m1-v0.2.0.md`](docs/releases/blueprint-m1-v0.2.0.md).
 
+## M2 Codex-native `/goal`
+
+The repository-local `/goal` skill is at `.codex/skills/goal/SKILL.md`. Its MCP registration is
+at `.codex/config.toml`; the server is the local `blueprint-mcp` binary and communicates over
+newline-delimited JSON-RPC stdio.
+
+The five lifecycle tools are:
+
+```text
+blueprint_create_goal
+blueprint_compile_goal
+blueprint_get_blocking_questions
+blueprint_answer_question
+blueprint_status
+```
+
+M2 writes only typed goal records and derived `.blueprint/compilations/` artifacts. It does not
+expose arbitrary graph mutation, arbitrary file writes, model access, or code generation. The
+compiled M2 contract is in [`docs/M2-COMPILED-DESIGN.md`](docs/M2-COMPILED-DESIGN.md).
+
+Evidence is in [`docs/M2-COMPLETION.md`](docs/M2-COMPLETION.md), with signed provenance in
+[`docs/releases/blueprint-m2-v0.3.0.md`](docs/releases/blueprint-m2-v0.3.0.md).
+
 ## Validation
 
 ```sh
@@ -90,8 +113,9 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 ```
 
-M0 and M1 use no model client, network runtime, database, MCP server, Codex skill, hook, UI,
-code generator, or Tattoo AI OS dependency.
+M0 and M1 remain independent of model clients, network runtimes, databases, MCP servers, Codex
+skills, hooks, UI, code generators, and Tattoo AI OS dependencies. M2 adds only its local
+Codex-specific MCP and skill boundary.
 
 ## Governing architecture
 

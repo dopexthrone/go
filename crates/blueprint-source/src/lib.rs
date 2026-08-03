@@ -498,6 +498,7 @@ pub fn initialize_project(root: &Path) -> Result<(), SourceError> {
     create_dir_all(&root.join(".blueprint/goals"))?;
     create_dir_all(&root.join(".blueprint/graph/nodes"))?;
     create_dir_all(&root.join(".blueprint/graph/edges"))?;
+    create_dir_all(&root.join(".blueprint/compilations"))?;
     Ok(())
 }
 
@@ -505,7 +506,7 @@ pub fn initialize_project(root: &Path) -> Result<(), SourceError> {
 pub fn write_goal(root: &Path, goal: &GoalSource) -> Result<PathBuf, SourceError> {
     let goals_dir = root.join(".blueprint/goals");
     create_dir_all(&goals_dir)?;
-    let path = goals_dir.join(format!("{}-v{}.md", goal.id.as_str(), goal.version.get()));
+    let path = goal_path(root, goal);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -520,6 +521,39 @@ pub fn write_goal(root: &Path, goal: &GoalSource) -> Result<PathBuf, SourceError
             source,
         })?;
     Ok(path)
+}
+
+/// Rewrites one existing goal through its typed identity and canonical renderer.
+pub fn replace_goal(root: &Path, goal: &GoalSource) -> Result<PathBuf, SourceError> {
+    let goals_dir = root.join(".blueprint/goals");
+    create_dir_all(&goals_dir)?;
+    let path = goal_path(root, goal);
+    fs::write(&path, render_goal(goal)).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Writes one canonical derived goal compilation to a compiler-selected path.
+pub fn write_goal_compilation(
+    root: &Path,
+    goal: &GoalSource,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/compilations");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!("{}-v{}.json", goal.id.as_str(), goal.version.get()));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+fn goal_path(root: &Path, goal: &GoalSource) -> PathBuf {
+    root.join(".blueprint/goals")
+        .join(format!("{}-v{}.md", goal.id.as_str(), goal.version.get()))
 }
 
 fn split_envelope(input: &str) -> Result<(String, String), SourceError> {

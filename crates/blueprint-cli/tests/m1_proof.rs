@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const M0_ARTIFACT_HASH: &str = "f554c476ade44621a09b9e59621014cac155283aacbd7ef4f4f2d48135a862f4";
+const M1_GRAPH_ARTIFACT_HASH: &str =
+    "5677d4a5a6e64af2edabe4e4d1ece191f0e2c9b49fbb90fadb5abc5bd7a72ab0";
 const CHANGED_TERM: &str = ".blueprint/terms/transitive-invalidation-v1.md";
 
 #[test]
@@ -88,6 +90,11 @@ fn upstream_term_mutation_and_restoration_prove_m1_boundary()
     materialize_git_tree(workspace, "blueprint-m0-v0.1.0", &signed_m0_root)?;
     let signed_m0 = successful_blueprint(&signed_m0_root, &["compile"])?;
     assert_eq!(artifact_hash(&signed_m0)?, M0_ARTIFACT_HASH);
+
+    let signed_m1_root = temp.path().join("signed-m1");
+    materialize_git_tree(workspace, "blueprint-m1-v0.2.0", &signed_m1_root)?;
+    let signed_m1 = successful_blueprint(&signed_m1_root, &["graph", "compile"])?;
+    assert_eq!(artifact_hash(&signed_m1)?, M1_GRAPH_ARTIFACT_HASH);
     Ok(())
 }
 
