@@ -1,0 +1,264 @@
+//! Thin CLI adapter over deterministic Blueprint Compiler M0 operations.
+
+use blueprint_domain::{
+    DecisionPhrase, GoalId, GoalSource, GoalStatus, TermId, TermRef, TermVersion,
+};
+use blueprint_engine::{canonical_artifact_bytes, compile_project};
+use blueprint_source::{SourceError, initialize_project, load_project, load_terms_dir, write_goal};
+use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
+use clap::{Parser, Subcommand};
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use thiserror::Error;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "blueprint",
+    version,
+    about = "Deterministic Blueprint Compiler M0"
+)]
+struct Cli {
+    /// Repository root containing `.blueprint`.
+    #[arg(long, global = true, default_value = ".")]
+    root: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create empty authoritative semantic-source directories.
+    Init,
+    /// Validate semantic term source.
+    Term {
+        #[command(subcommand)]
+        command: TermCommand,
+    },
+    /// Add or compile desired outcomes.
+    Goal {
+        #[command(subcommand)]
+        command: GoalCommand,
+    },
+    /// Compile the complete M0 source tree to canonical JSON.
+    Compile,
+}
+
+#[derive(Debug, Subcommand)]
+enum TermCommand {
+    /// Validate schema, duplicates, and optional accepted-baseline immutability.
+    Validate {
+        /// Accepted baseline terms directory selected by the caller or Git workflow.
+        #[arg(long)]
+        against: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GoalCommand {
+    /// Add one canonical desired-outcome source record.
+    Add {
+        /// Stable dot-separated goal ID.
+        #[arg(long)]
+        id: String,
+        /// Human-readable goal heading.
+        #[arg(long)]
+        title: String,
+        /// Observable outcome statement.
+        #[arg(long)]
+        outcome: String,
+        /// Governing exact term reference in `id@version` form.
+        #[arg(long = "term")]
+        governing_terms: Vec<String>,
+        /// Blocking phrase, optionally resolved as `phrase=term.id@version`.
+        #[arg(long = "phrase")]
+        blocking_phrases: Vec<String>,
+        /// Non-blocking phrase, optionally resolved as `phrase=term.id@version`.
+        #[arg(long = "non-blocking-phrase")]
+        non_blocking_phrases: Vec<String>,
+    },
+    /// Compile one goal or every goal when `--id` is omitted.
+    Compile {
+        /// Optional exact goal ID filter.
+        #[arg(long)]
+        id: Option<String>,
+    },
+}
+
+#[derive(Debug, Error)]
+enum CliError {
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    #[error(transparent)]
+    Validation(#[from] ValidationError),
+    #[error(transparent)]
+    Engine(#[from] blueprint_engine::EngineError),
+    #[error(transparent)]
+    Identifier(#[from] blueprint_domain::IdentifierError),
+    #[error(transparent)]
+    Version(#[from] blueprint_domain::VersionError),
+    #[error("invalid exact term reference `{0}`; expected `term.id@positive-version`")]
+    InvalidTermReference(String),
+    #[error("decision phrase must not be empty")]
+    EmptyPhrase,
+    #[error("compiled goal `{0}` was not found")]
+    GoalNotFound(GoalId),
+    #[error("output failed: {0}")]
+    Output(#[from] io::Error),
+    #[error("JSON serialization failed: {0}")]
+    Serialization(String),
+}
+
+fn main() -> ExitCode {
+    match execute(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(cli: Cli) -> Result<(), CliError> {
+    match cli.command {
+        Command::Init => {
+            initialize_project(&cli.root)?;
+            write_line("initialized .blueprint/terms and .blueprint/goals")
+        }
+        Command::Term {
+            command: TermCommand::Validate { against },
+        } => {
+            let terms_dir = cli.root.join(".blueprint/terms");
+            let current = load_terms_dir(&terms_dir)?;
+            validate_registry(&current)?;
+            if let Some(baseline_path) = against {
+                let baseline = load_terms_dir(&baseline_path)?;
+                validate_locked_terms(&baseline, &current)?;
+            }
+            write_line(&format!("validated {} semantic term(s)", current.len()))
+        }
+        Command::Goal {
+            command:
+                GoalCommand::Add {
+                    id,
+                    title,
+                    outcome,
+                    governing_terms,
+                    blocking_phrases,
+                    non_blocking_phrases,
+                },
+        } => {
+            let mut governing = governing_terms
+                .iter()
+                .map(|value| parse_term_ref(value))
+                .collect::<Result<BTreeSet<_>, CliError>>()?;
+            let mut phrases = blocking_phrases
+                .iter()
+                .map(|value| parse_phrase(value, true))
+                .chain(
+                    non_blocking_phrases
+                        .iter()
+                        .map(|value| parse_phrase(value, false)),
+                )
+                .collect::<Result<Vec<_>, CliError>>()?;
+            for term in phrases.iter().filter_map(|phrase| phrase.term.clone()) {
+                governing.insert(term);
+            }
+            phrases.sort_by(|left, right| {
+                (&left.phrase, &left.term, left.blocking).cmp(&(
+                    &right.phrase,
+                    &right.term,
+                    right.blocking,
+                ))
+            });
+            let goal = GoalSource {
+                id: GoalId::new(id)?,
+                version: TermVersion::new(1)?,
+                status: GoalStatus::Draft,
+                title: required_cli_text(title, "title")?,
+                outcome: required_cli_text(outcome, "outcome")?,
+                governing_terms: governing.into_iter().collect(),
+                decision_phrases: phrases,
+            };
+            let path = write_goal(&cli.root, &goal)?;
+            write_line(&format!("wrote {}", path.display()))
+        }
+        Command::Goal {
+            command: GoalCommand::Compile { id },
+        } => {
+            let filter = id.map(GoalId::new).transpose()?;
+            let artifact = compile_project(load_project(&cli.root)?, env!("CARGO_PKG_VERSION"))?;
+            let goals = match filter.as_ref() {
+                Some(id) => artifact
+                    .goals
+                    .into_iter()
+                    .filter(|goal| &goal.goal_id == id)
+                    .collect::<Vec<_>>(),
+                None => artifact.goals,
+            };
+            if let Some(id) = filter.as_ref()
+                && goals.is_empty()
+            {
+                return Err(CliError::GoalNotFound(id.clone()));
+            }
+            let mut bytes = serde_json::to_vec(&goals)
+                .map_err(|error| CliError::Serialization(error.to_string()))?;
+            bytes.push(b'\n');
+            write_bytes(&bytes)
+        }
+        Command::Compile => {
+            let artifact = compile_project(load_project(&cli.root)?, env!("CARGO_PKG_VERSION"))?;
+            write_bytes(&canonical_artifact_bytes(&artifact)?)
+        }
+    }
+}
+
+fn parse_term_ref(value: &str) -> Result<TermRef, CliError> {
+    let Some((id, version)) = value.rsplit_once('@') else {
+        return Err(CliError::InvalidTermReference(value.to_owned()));
+    };
+    let version = version
+        .parse::<u32>()
+        .map_err(|_| CliError::InvalidTermReference(value.to_owned()))?;
+    Ok(TermRef {
+        id: TermId::new(id)?,
+        version: TermVersion::new(version)?,
+    })
+}
+
+fn parse_phrase(value: &str, blocking: bool) -> Result<DecisionPhrase, CliError> {
+    let (phrase, term) = match value.rsplit_once('=') {
+        Some((phrase, reference)) => (phrase, Some(parse_term_ref(reference)?)),
+        None => (value, None),
+    };
+    let phrase = phrase.trim();
+    if phrase.is_empty() {
+        return Err(CliError::EmptyPhrase);
+    }
+    Ok(DecisionPhrase {
+        phrase: phrase.to_owned(),
+        blocking,
+        term,
+    })
+}
+
+fn required_cli_text(value: String, field: &'static str) -> Result<String, CliError> {
+    let value = value.trim().to_owned();
+    if value.is_empty() {
+        return Err(CliError::Source(SourceError::MissingRequired { field }));
+    }
+    Ok(value)
+}
+
+fn write_line(value: &str) -> Result<(), CliError> {
+    let mut bytes = value.as_bytes().to_vec();
+    bytes.push(b'\n');
+    write_bytes(&bytes)
+}
+
+fn write_bytes(bytes: &[u8]) -> Result<(), CliError> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(bytes)?;
+    Ok(())
+}

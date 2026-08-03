@@ -1,0 +1,611 @@
+//! Deterministic Markdown/TOML source parsing and canonical rendering.
+
+use blueprint_domain::{
+    DecisionPhrase, GoalId, GoalSource, GoalStatus, ProjectSource, SemanticTerm, TermId, TermRef,
+    TermStatus, TermVersion,
+};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+/// M0 source-format failures with file context supplied by directory loaders.
+#[derive(Debug, Error)]
+pub enum SourceError {
+    /// A source file could not be read or written.
+    #[error("source I/O failed at `{path}`: {source}")]
+    Io {
+        /// Path whose operation failed.
+        path: PathBuf,
+        /// Operating-system failure.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The Markdown file did not contain a complete TOML front-matter envelope.
+    #[error("source must begin and end TOML front matter with `+++`")]
+    InvalidEnvelope,
+    /// TOML did not deserialize into the exact M0 schema.
+    #[error("invalid {kind} TOML front matter: {message}")]
+    InvalidToml {
+        /// Source record kind.
+        kind: &'static str,
+        /// Parser detail.
+        message: String,
+    },
+    /// A required Markdown value or section was absent.
+    #[error("missing required {field}")]
+    MissingRequired {
+        /// Required schema field.
+        field: &'static str,
+    },
+    /// A term body used a section M0 cannot preserve.
+    #[error("unsupported term section `{0}`")]
+    UnsupportedSection(String),
+    /// A definition section contained non-list content.
+    #[error("section `{section}` must contain only `- ` list items")]
+    InvalidSectionBody {
+        /// Section containing invalid content.
+        section: String,
+    },
+    /// A decision phrase supplied only half of an exact term reference.
+    #[error("decision phrase `{phrase}` must supply both term_id and term_version, or neither")]
+    PartialTermReference {
+        /// Phrase with an incomplete reference.
+        phrase: String,
+    },
+    /// A semantic-source directory contained an unsupported file.
+    #[error("unsupported semantic-source entry `{0}`; only Markdown files are allowed")]
+    UnsupportedEntry(PathBuf),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TermFrontMatter {
+    id: TermId,
+    version: TermVersion,
+    status: TermStatus,
+    scope: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoalFrontMatter {
+    id: GoalId,
+    version: TermVersion,
+    status: GoalStatus,
+    governing_terms: Vec<TermRef>,
+    decision_phrases: Vec<RawDecisionPhrase>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDecisionPhrase {
+    phrase: String,
+    blocking: bool,
+    term_id: Option<TermId>,
+    term_version: Option<TermVersion>,
+}
+
+struct ParsedTermBody {
+    title: String,
+    definition: String,
+    sections: BTreeMap<String, Vec<String>>,
+}
+
+/// Parses one semantic term from Markdown with TOML front matter.
+pub fn parse_term(input: &str) -> Result<SemanticTerm, SourceError> {
+    let (front_matter, body) = split_envelope(input)?;
+    let raw: TermFrontMatter =
+        toml::from_str(&front_matter).map_err(|error| SourceError::InvalidToml {
+            kind: "term",
+            message: error.to_string(),
+        })?;
+    let parsed_body = parse_term_body(&body)?;
+    let exclusions = required_section(&parsed_body.sections, "Exclusions")?;
+    let implications = required_section(&parsed_body.sections, "Implications")?;
+    let examples = parsed_body
+        .sections
+        .get("Examples")
+        .cloned()
+        .unwrap_or_default();
+    let counterexamples = parsed_body
+        .sections
+        .get("Counterexamples")
+        .cloned()
+        .unwrap_or_default();
+
+    let mut scope = normalize_list(raw.scope, "scope")?;
+    let mut exclusions = normalize_list(exclusions, "exclusions")?;
+    let mut implications = normalize_list(implications, "implications")?;
+    let mut examples = normalize_optional_list(examples)?;
+    let mut counterexamples = normalize_optional_list(counterexamples)?;
+    scope.sort();
+    exclusions.sort();
+    implications.sort();
+    examples.sort();
+    counterexamples.sort();
+
+    Ok(SemanticTerm {
+        id: raw.id,
+        version: raw.version,
+        status: raw.status,
+        scope,
+        title: parsed_body.title,
+        definition: parsed_body.definition,
+        exclusions,
+        implications,
+        examples,
+        counterexamples,
+    })
+}
+
+/// Parses one desired outcome from Markdown with TOML front matter.
+pub fn parse_goal(input: &str) -> Result<GoalSource, SourceError> {
+    let (front_matter, body) = split_envelope(input)?;
+    let raw: GoalFrontMatter =
+        toml::from_str(&front_matter).map_err(|error| SourceError::InvalidToml {
+            kind: "goal",
+            message: error.to_string(),
+        })?;
+    let (title, outcome) = parse_goal_body(&body)?;
+    let mut governing_terms = raw.governing_terms;
+    governing_terms.sort();
+
+    let mut decision_phrases = raw
+        .decision_phrases
+        .into_iter()
+        .map(|phrase| {
+            let phrase_text = required_text(phrase.phrase, "decision phrase")?;
+            let term = match (phrase.term_id, phrase.term_version) {
+                (Some(id), Some(version)) => Some(TermRef { id, version }),
+                (None, None) => None,
+                _ => {
+                    return Err(SourceError::PartialTermReference {
+                        phrase: phrase_text,
+                    });
+                }
+            };
+            Ok(DecisionPhrase {
+                phrase: phrase_text,
+                blocking: phrase.blocking,
+                term,
+            })
+        })
+        .collect::<Result<Vec<_>, SourceError>>()?;
+    decision_phrases.sort_by(|left, right| {
+        (&left.phrase, &left.term, left.blocking).cmp(&(&right.phrase, &right.term, right.blocking))
+    });
+
+    Ok(GoalSource {
+        id: raw.id,
+        version: raw.version,
+        status: raw.status,
+        title,
+        outcome,
+        governing_terms,
+        decision_phrases,
+    })
+}
+
+/// Renders a semantic term in the canonical M0 source form.
+#[must_use]
+pub fn render_term(term: &SemanticTerm) -> String {
+    let mut scope = term.scope.clone();
+    let mut exclusions = term.exclusions.clone();
+    let mut implications = term.implications.clone();
+    let mut examples = term.examples.clone();
+    let mut counterexamples = term.counterexamples.clone();
+    scope.sort();
+    exclusions.sort();
+    implications.sort();
+    examples.sort();
+    counterexamples.sort();
+
+    let mut output = String::new();
+    output.push_str("+++\n");
+    output.push_str(&format!("id = {}\n", toml_string(term.id.as_str())));
+    output.push_str(&format!("version = {}\n", term.version.get()));
+    output.push_str(&format!(
+        "status = {}\n",
+        toml_string(term_status(term.status))
+    ));
+    output.push_str(&format!("scope = {}\n", render_string_array(&scope)));
+    output.push_str("+++\n\n# ");
+    output.push_str(term.title.trim());
+    output.push_str("\n\n");
+    output.push_str(term.definition.trim());
+    render_section(&mut output, "Exclusions", &exclusions);
+    render_section(&mut output, "Implications", &implications);
+    if !examples.is_empty() {
+        render_section(&mut output, "Examples", &examples);
+    }
+    if !counterexamples.is_empty() {
+        render_section(&mut output, "Counterexamples", &counterexamples);
+    }
+    output.push('\n');
+    output
+}
+
+/// Renders a desired outcome in the canonical M0 source form.
+#[must_use]
+pub fn render_goal(goal: &GoalSource) -> String {
+    let mut governing_terms = goal.governing_terms.clone();
+    governing_terms.sort();
+    let mut phrases = goal.decision_phrases.clone();
+    phrases.sort_by(|left, right| {
+        (&left.phrase, &left.term, left.blocking).cmp(&(&right.phrase, &right.term, right.blocking))
+    });
+
+    let governing = governing_terms
+        .iter()
+        .map(|term| {
+            format!(
+                "{{ id = {}, version = {} }}",
+                toml_string(term.id.as_str()),
+                term.version.get()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let decision_phrases = phrases
+        .iter()
+        .map(|phrase| {
+            let base = format!(
+                "phrase = {}, blocking = {}",
+                toml_string(&phrase.phrase),
+                phrase.blocking
+            );
+            match &phrase.term {
+                Some(term) => format!(
+                    "{{ {base}, term_id = {}, term_version = {} }}",
+                    toml_string(term.id.as_str()),
+                    term.version.get()
+                ),
+                None => format!("{{ {base} }}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    format!(
+        "+++\nid = {}\nversion = {}\nstatus = {}\ngoverning_terms = [{}]\ndecision_phrases = [{}]\n+++\n\n# {}\n\n{}\n",
+        toml_string(goal.id.as_str()),
+        goal.version.get(),
+        toml_string(goal_status(goal.status)),
+        governing,
+        decision_phrases,
+        goal.title.trim(),
+        goal.outcome.trim()
+    )
+}
+
+/// Loads and sorts all terms from a strict Markdown directory.
+pub fn load_terms_dir(path: &Path) -> Result<Vec<SemanticTerm>, SourceError> {
+    let entries = sorted_markdown_entries(path)?;
+    let mut terms = entries
+        .into_iter()
+        .map(|entry| read_to_string(&entry).and_then(|source| parse_term(&source)))
+        .collect::<Result<Vec<_>, SourceError>>()?;
+    terms.sort_by(|left, right| (&left.id, left.version).cmp(&(&right.id, right.version)));
+    Ok(terms)
+}
+
+/// Loads and sorts all goals from a strict Markdown directory.
+pub fn load_goals_dir(path: &Path) -> Result<Vec<GoalSource>, SourceError> {
+    let entries = sorted_markdown_entries(path)?;
+    let mut goals = entries
+        .into_iter()
+        .map(|entry| read_to_string(&entry).and_then(|source| parse_goal(&source)))
+        .collect::<Result<Vec<_>, SourceError>>()?;
+    goals.sort_by(|left, right| (&left.id, left.version).cmp(&(&right.id, right.version)));
+    Ok(goals)
+}
+
+/// Loads the M0 `.blueprint` source tree beneath a repository root.
+pub fn load_project(root: &Path) -> Result<ProjectSource, SourceError> {
+    let source_root = root.join(".blueprint");
+    Ok(ProjectSource {
+        terms: load_terms_dir(&source_root.join("terms"))?,
+        goals: load_goals_dir(&source_root.join("goals"))?,
+    })
+}
+
+/// Creates the empty authoritative source directories without writing meaning.
+pub fn initialize_project(root: &Path) -> Result<(), SourceError> {
+    create_dir_all(&root.join(".blueprint/terms"))?;
+    create_dir_all(&root.join(".blueprint/goals"))?;
+    Ok(())
+}
+
+/// Writes one goal using canonical rendering and a deterministic filename.
+pub fn write_goal(root: &Path, goal: &GoalSource) -> Result<PathBuf, SourceError> {
+    let goals_dir = root.join(".blueprint/goals");
+    create_dir_all(&goals_dir)?;
+    let path = goals_dir.join(format!("{}-v{}.md", goal.id.as_str(), goal.version.get()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|source| SourceError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    file.write_all(render_goal(goal).as_bytes())
+        .map_err(|source| SourceError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    Ok(path)
+}
+
+fn split_envelope(input: &str) -> Result<(String, String), SourceError> {
+    let normalized = input.replace("\r\n", "\n");
+    let remainder = normalized
+        .strip_prefix("+++\n")
+        .ok_or(SourceError::InvalidEnvelope)?;
+    let (front_matter, body) = remainder
+        .split_once("\n+++\n")
+        .ok_or(SourceError::InvalidEnvelope)?;
+    Ok((front_matter.to_owned(), body.to_owned()))
+}
+
+fn parse_term_body(body: &str) -> Result<ParsedTermBody, SourceError> {
+    let normalized = body.trim();
+    let mut lines = normalized.lines().peekable();
+    let title = parse_title(lines.next())?;
+    while lines.peek().is_some_and(|line| line.trim().is_empty()) {
+        lines.next();
+    }
+
+    let mut definition_lines = Vec::new();
+    while let Some(line) = lines.peek() {
+        if line.starts_with("## ") {
+            break;
+        }
+        definition_lines.push((*line).to_owned());
+        lines.next();
+    }
+    let definition = required_text(definition_lines.join("\n"), "definition")?;
+    let mut sections = BTreeMap::new();
+    while let Some(heading) = lines.next() {
+        if heading.trim().is_empty() {
+            continue;
+        }
+        let name = heading
+            .strip_prefix("## ")
+            .ok_or_else(|| SourceError::UnsupportedSection(heading.to_owned()))?;
+        if !matches!(
+            name,
+            "Exclusions" | "Implications" | "Examples" | "Counterexamples"
+        ) {
+            return Err(SourceError::UnsupportedSection(name.to_owned()));
+        }
+        let mut values = Vec::new();
+        while let Some(line) = lines.peek() {
+            if line.starts_with("## ") {
+                break;
+            }
+            let line = (*line).trim();
+            lines.next();
+            if line.is_empty() {
+                continue;
+            }
+            let value = line
+                .strip_prefix("- ")
+                .ok_or_else(|| SourceError::InvalidSectionBody {
+                    section: name.to_owned(),
+                })?;
+            values.push(value.to_owned());
+        }
+        if sections.insert(name.to_owned(), values).is_some() {
+            return Err(SourceError::UnsupportedSection(format!("duplicate {name}")));
+        }
+    }
+    Ok(ParsedTermBody {
+        title,
+        definition,
+        sections,
+    })
+}
+
+fn parse_goal_body(body: &str) -> Result<(String, String), SourceError> {
+    let normalized = body.trim();
+    let mut lines = normalized.lines();
+    let title = parse_title(lines.next())?;
+    let outcome_lines = lines
+        .skip_while(|line| line.trim().is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if outcome_lines.iter().any(|line| line.starts_with("## ")) {
+        return Err(SourceError::UnsupportedSection("goal body".to_owned()));
+    }
+    let outcome = required_text(outcome_lines.join("\n"), "outcome")?;
+    Ok((title, outcome))
+}
+
+fn parse_title(line: Option<&str>) -> Result<String, SourceError> {
+    let title = line
+        .and_then(|value| value.strip_prefix("# "))
+        .ok_or(SourceError::MissingRequired { field: "title" })?;
+    required_text(title.to_owned(), "title")
+}
+
+fn required_section(
+    sections: &BTreeMap<String, Vec<String>>,
+    name: &'static str,
+) -> Result<Vec<String>, SourceError> {
+    sections
+        .get(name)
+        .cloned()
+        .ok_or(SourceError::MissingRequired { field: name })
+}
+
+fn required_text(value: String, field: &'static str) -> Result<String, SourceError> {
+    let value = value.trim().to_owned();
+    if value.is_empty() {
+        return Err(SourceError::MissingRequired { field });
+    }
+    Ok(value)
+}
+
+fn normalize_list(values: Vec<String>, field: &'static str) -> Result<Vec<String>, SourceError> {
+    if values.is_empty() {
+        return Err(SourceError::MissingRequired { field });
+    }
+    normalize_optional_list(values).and_then(|values| {
+        if values.is_empty() {
+            Err(SourceError::MissingRequired { field })
+        } else {
+            Ok(values)
+        }
+    })
+}
+
+fn normalize_optional_list(values: Vec<String>) -> Result<Vec<String>, SourceError> {
+    values
+        .into_iter()
+        .map(|value| required_text(value, "list item"))
+        .collect()
+}
+
+fn sorted_markdown_entries(path: &Path) -> Result<Vec<PathBuf>, SourceError> {
+    let entries = fs::read_dir(path).map_err(|source| SourceError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| SourceError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+        let entry_path = entry.path();
+        if !entry_path.is_file()
+            || entry_path.extension().and_then(|value| value.to_str()) != Some("md")
+        {
+            return Err(SourceError::UnsupportedEntry(entry_path));
+        }
+        paths.push(entry_path);
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn read_to_string(path: &Path) -> Result<String, SourceError> {
+    fs::read_to_string(path).map_err(|source| SourceError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn create_dir_all(path: &Path) -> Result<(), SourceError> {
+    fs::create_dir_all(path).map_err(|source| SourceError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn toml_string(value: &str) -> String {
+    toml::Value::String(value.to_owned()).to_string()
+}
+
+fn render_string_array(values: &[String]) -> String {
+    let values = values
+        .iter()
+        .map(|value| toml_string(value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{values}]")
+}
+
+fn render_section(output: &mut String, title: &str, values: &[String]) {
+    output.push_str("\n\n## ");
+    output.push_str(title);
+    output.push_str("\n\n");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            output.push('\n');
+        }
+        output.push_str("- ");
+        output.push_str(value.trim());
+    }
+}
+
+const fn term_status(status: TermStatus) -> &'static str {
+    match status {
+        TermStatus::Draft => "draft",
+        TermStatus::Locked => "locked",
+    }
+}
+
+const fn goal_status(status: GoalStatus) -> &'static str {
+    match status {
+        GoalStatus::Draft => "draft",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_goal, parse_term, render_goal, render_term};
+
+    const TERM: &str = r#"+++
+id = "language.semantic-term"
+version = 1
+status = "locked"
+scope = ["codex-execution", "blueprint-compiler"]
++++
+
+# Semantic term
+
+A phrase with reusable meaning.
+
+## Exclusions
+
+- Unresolved language.
+
+## Implications
+
+- Uses stay within scope.
+"#;
+
+    const GOAL: &str = r#"+++
+id = "blueprint.goal.demo"
+version = 1
+status = "draft"
+governing_terms = [{ id = "language.semantic-term", version = 1 }]
+decision_phrases = [{ phrase = "reusable meaning", blocking = true, term_id = "language.semantic-term", term_version = 1 }]
++++
+
+# Demo outcome
+
+The repository compiles a goal.
+"#;
+
+    #[test]
+    fn valid_term_parses_and_canonical_rendering_is_stable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let term = parse_term(TERM)?;
+        let first = render_term(&term);
+        let second = render_term(&parse_term(&first)?);
+        assert_eq!(first, second);
+        assert_eq!(term, parse_term(TERM)?);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_exclusions_fail() {
+        let source = TERM.replace("## Exclusions\n\n- Unresolved language.\n\n", "");
+        assert!(parse_term(&source).is_err());
+    }
+
+    #[test]
+    fn goal_round_trip_is_stable() -> Result<(), Box<dyn std::error::Error>> {
+        let goal = parse_goal(GOAL)?;
+        let first = render_goal(&goal);
+        let second = render_goal(&parse_goal(&first)?);
+        assert_eq!(first, second);
+        Ok(())
+    }
+}

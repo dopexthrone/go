@@ -1,5 +1,7 @@
 {
   "package": "blueprint-compiler-codex-bootstrap",
+  "scope": "bootstrap-seed-context-at-git-baseline",
+  "baseline_commit": "f3f1e95b86ebce47137336a7ef176f87ad685782",
   "generated_at": "2026-08-03T21:37:43.735276+00:00",
   "file_count_excluding_manifest": 35,
   "files": {

@@ -1,0 +1,12 @@
+[package]
+name = "blueprint-validation"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+blueprint-domain = { path = "../blueprint-domain" }
+thiserror.workspace = true
+
+[lints]
+workspace = true
