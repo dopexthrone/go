@@ -848,6 +848,9 @@ pub enum SelfHostingReviewError {
     /// A protected subsystem change lacks explicit human approval evidence.
     #[error("protected subsystem changes require human approval evidence")]
     ProtectedChangeNeedsApproval,
+    /// Promotion cannot be authorized without explicit human evidence.
+    #[error("promotion requires explicit human approval evidence")]
+    PromotionNeedsApproval,
     /// Protected subsystem names must be canonical and unique.
     #[error("protected subsystem list is not canonical")]
     NonCanonicalProtectedSubsystems,
@@ -898,7 +901,33 @@ pub fn validate_self_hosting_review(
     {
         return Err(SelfHostingReviewError::ProtectedChangeNeedsApproval);
     }
+    if matches!(
+        review.disposition,
+        blueprint_domain::PromotionDisposition::HumanApproved
+    ) && review
+        .approval_evidence
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(SelfHostingReviewError::PromotionNeedsApproval);
+    }
     Ok(())
+}
+
+/// Applies an explicit human approval to an otherwise valid self-hosting review.
+/// Differential eligibility never performs this transition implicitly.
+pub fn authorize_self_hosting_promotion(
+    mut review: SelfHostingReview,
+    approval_evidence: String,
+) -> Result<SelfHostingReview, SelfHostingReviewError> {
+    if approval_evidence.trim().is_empty() {
+        return Err(SelfHostingReviewError::PromotionNeedsApproval);
+    }
+    validate_self_hosting_review(&review)?;
+    review.approval_evidence = Some(approval_evidence);
+    review.disposition = blueprint_domain::PromotionDisposition::HumanApproved;
+    validate_self_hosting_review(&review)?;
+    Ok(review)
 }
 
 #[derive(Serialize)]
@@ -2057,10 +2086,11 @@ mod tests {
     use super::{
         ActionPacketInput, CompilationState, CompilerContext, CompilerPass, CompilerPipeline,
         EngineError, PassError, PassOutput, affected_architecture_nodes, answer_goal_question,
-        build_frozen_corpus_manifest, canonical_action_packet_bytes, canonical_artifact_bytes,
-        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
-        canonical_graph_artifact_bytes, canonical_outcome_proof_bytes, compare_frozen_corpus,
-        compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
+        authorize_self_hosting_promotion, build_frozen_corpus_manifest,
+        canonical_action_packet_bytes, canonical_artifact_bytes, canonical_decision_kernel_bytes,
+        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
+        canonical_outcome_proof_bytes, compare_frozen_corpus, compile_action_packet,
+        compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, dependency_cone,
         dependent_goals_for_obligation, invalidate_transitively, select_ready_objective, tests_for,
         unaffected_by, validate_build_objective, validate_compilation_targets,
@@ -3091,6 +3121,34 @@ mod tests {
             .collect::<Vec<_>>();
         let report = compare_frozen_corpus(&manifest, "blueprint-m9-candidate", &candidate);
         assert!(report.eligible_for_review);
+        Ok(())
+    }
+
+    #[test]
+    fn self_hosting_promotion_requires_explicit_human_transition()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let review = SelfHostingReview {
+            trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+            candidate_compiler: "candidate-commit".to_owned(),
+            corpus_manifest_hash: "a".repeat(64),
+            differential: DifferentialReport {
+                trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+                candidate_compiler: "candidate-commit".to_owned(),
+                differences: Vec::new(),
+                eligible_for_review: true,
+            },
+            protected_subsystems: Vec::new(),
+            approval_evidence: None,
+            rollback_reference: "blueprint-m8-v0.9.0".to_owned(),
+            disposition: PromotionDisposition::ReviewRequired,
+        };
+        validate_self_hosting_review(&review)?;
+        let approved = authorize_self_hosting_promotion(
+            review,
+            "human approved candidate-commit after review".to_owned(),
+        )?;
+        assert_eq!(approved.disposition, PromotionDisposition::HumanApproved);
+        assert!(approved.approval_evidence.is_some());
         Ok(())
     }
 }
