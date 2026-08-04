@@ -260,21 +260,21 @@ Until explicitly activated, do not build generic support for other harnesses, di
 
 ## 17. Current active milestone
 
-Activate **M3 — Outcome and proof-obligation compiler**. All later milestones remain visible but inactive.
+Activate **M5 — Repository and architecture compiler**. M3 and M4 are sealed; all later milestones remain visible but inactive.
 
-Before implementing M3:
+Before implementing M5:
 
-1. compile M3 as a Blueprint goal;
+1. compile M5 as a Blueprint goal;
 2. identify every decision-bearing phrase;
-3. derive M3 proof obligations;
+3. derive M5 proof obligations;
 4. identify unresolved semantic terms;
 5. list architecture decisions M3 genuinely requires;
 6. produce bounded build objectives;
 7. execute only the first accepted objective;
-8. preserve M0–M2 reproduction;
-9. stop if M3 requires changing a sealed invariant.
+8. preserve M0–M4 reproduction;
+9. stop if M5 requires changing a sealed invariant.
 
-The first M3 implementation action is the smallest action that adds a real proof-obligation domain contract without decision ranking, repository indexing, action execution, or SQLite.
+The first M5 implementation action is the smallest action that adds a real Rust repository observation and architecture contract without SQLite, action packets, or execution.
 
 ## Native `/goal` and Blueprint `$goal`
 

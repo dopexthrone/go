@@ -1,10 +1,12 @@
 //! Deterministic Markdown/TOML source parsing and canonical rendering.
 
 use blueprint_domain::{
-    DecisionKernel, DecisionPhrase, EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode,
-    GraphState, IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
-    OutcomeProofContract, ProjectSource, Relationship, SemanticTerm, SourceHash, SourceRef, TermId,
-    TermRef, TermStatus, TermVersion,
+    ArchitectureKind, ArchitectureNode, ArchitectureRelationship, ArchitectureSnapshot,
+    DecisionKernel, DecisionPhrase, DerivationProvenance, EdgeId, GoalId, GoalSource, GoalStatus,
+    GraphEdge, GraphNode, GraphState, IdentifierError, InvalidationDirection, NodeId, NodeKind,
+    NodeRef, NodeStatus, OutcomeProofContract, ProjectSource, Relationship, RepositoryChangeCone,
+    RepositoryFact, RepositoryFactKind, RepositoryIndex, SemanticTerm, SourceHash, SourceRef,
+    TermId, TermRef, TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -626,6 +628,624 @@ pub fn read_decision_kernel(
     })
 }
 
+/// Writes one repository index to a commit-scoped Git-backed artifact path.
+pub fn write_repository_index(
+    root: &Path,
+    index: &RepositoryIndex,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/repository");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!("index-{}.json", index.commit));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Loads one repository index from its commit-scoped artifact path.
+pub fn read_repository_index(root: &Path, commit: &str) -> Result<RepositoryIndex, SourceError> {
+    let path = root
+        .join(".blueprint/repository")
+        .join(format!("index-{}.json", commit));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "repository index JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Writes one architecture snapshot to a commit-scoped Git-backed artifact path.
+pub fn write_architecture_snapshot(
+    root: &Path,
+    snapshot: &ArchitectureSnapshot,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/architecture");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!("snapshot-{}.json", snapshot.commit));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Loads one architecture snapshot from its commit-scoped artifact path.
+pub fn read_architecture_snapshot(
+    root: &Path,
+    commit: &str,
+) -> Result<ArchitectureSnapshot, SourceError> {
+    let path = root
+        .join(".blueprint/architecture")
+        .join(format!("snapshot-{}.json", commit));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "architecture snapshot JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Extracts the deterministic, file-authoritative index of a Rust repository.
+pub fn load_repository_index(root: &Path, commit: &str) -> Result<RepositoryIndex, SourceError> {
+    let commit = commit.trim();
+    if commit.is_empty() {
+        return Err(SourceError::MissingRequired { field: "commit" });
+    }
+    let cargo_path = root.join("Cargo.toml");
+    let cargo_text = read_to_string(&cargo_path)?;
+    let cargo: toml::Value =
+        toml::from_str(&cargo_text).map_err(|error| SourceError::InvalidToml {
+            kind: "Cargo",
+            message: error.to_string(),
+        })?;
+    let mut facts = Vec::new();
+    let mut members = Vec::new();
+    if let Some(values) = cargo
+        .get("workspace")
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml::Value::as_array)
+    {
+        for member in values.iter().filter_map(toml::Value::as_str) {
+            let member = member.to_owned();
+            members.push(member.clone());
+            facts.push(repository_fact(
+                RepositoryFactKind::WorkspaceMember,
+                None,
+                member.clone(),
+                format!("Cargo workspace member `{member}`."),
+                commit,
+            ));
+            facts.push(repository_fact(
+                RepositoryFactKind::OwnershipBoundary,
+                Some(member.clone()),
+                member.clone(),
+                "Workspace membership defines an ownership boundary.".to_owned(),
+                commit,
+            ));
+        }
+    }
+    collect_cargo_table(
+        &cargo,
+        "dependencies",
+        RepositoryFactKind::Dependency,
+        &mut facts,
+        commit,
+    );
+    collect_cargo_table(
+        &cargo,
+        "dev-dependencies",
+        RepositoryFactKind::Dependency,
+        &mut facts,
+        commit,
+    );
+    if let Some(workspace_dependencies) = cargo
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"))
+    {
+        collect_cargo_value_table(
+            workspace_dependencies,
+            "workspace.dependencies",
+            RepositoryFactKind::Dependency,
+            &mut facts,
+            commit,
+        );
+    }
+    if let Some(features) = cargo.get("features").and_then(toml::Value::as_table) {
+        for feature in features.keys() {
+            facts.push(repository_fact(
+                RepositoryFactKind::Feature,
+                Some("Cargo.toml".to_owned()),
+                feature.clone(),
+                format!("Cargo feature `{feature}`."),
+                commit,
+            ));
+        }
+    }
+    facts.push(repository_fact(
+        RepositoryFactKind::Configuration,
+        Some("Cargo.toml".to_owned()),
+        "Cargo.toml".to_owned(),
+        "Rust workspace manifest.".to_owned(),
+        commit,
+    ));
+    facts.push(repository_fact(
+        RepositoryFactKind::Commit,
+        None,
+        commit.to_owned(),
+        format!("Repository observations are bound to commit `{commit}`."),
+        commit,
+    ));
+
+    let mut files = Vec::new();
+    collect_repository_files(root, root, &mut files)?;
+    for path in files {
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| SourceError::SourceOutsideRoot {
+                path: path.clone(),
+                root: root.to_owned(),
+            })?;
+        let relative = relative
+            .to_str()
+            .ok_or_else(|| SourceError::NonUtf8Source(relative.to_owned()))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if extension == "rs" {
+            facts.push(repository_fact(
+                RepositoryFactKind::Module,
+                Some(relative.clone()),
+                relative.clone(),
+                "Rust source module.".to_owned(),
+                commit,
+            ));
+            let source = read_to_string(&path)?;
+            for line in source.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("use ") || trimmed.starts_with("pub use ") {
+                    facts.push(repository_fact(
+                        RepositoryFactKind::Import,
+                        Some(relative.clone()),
+                        trimmed.to_owned(),
+                        "Rust import observed in source.".to_owned(),
+                        commit,
+                    ));
+                }
+                if [
+                    "pub fn ",
+                    "pub struct ",
+                    "pub enum ",
+                    "pub trait ",
+                    "pub type ",
+                    "fn ",
+                    "struct ",
+                    "enum ",
+                    "trait ",
+                ]
+                .iter()
+                .any(|prefix| trimmed.starts_with(prefix))
+                {
+                    facts.push(repository_fact(
+                        RepositoryFactKind::Symbol,
+                        Some(relative.clone()),
+                        trimmed.to_owned(),
+                        "Rust symbol observed in source.".to_owned(),
+                        commit,
+                    ));
+                }
+                if trimmed.contains("#[test]") {
+                    facts.push(repository_fact(
+                        RepositoryFactKind::Test,
+                        Some(relative.clone()),
+                        trimmed.to_owned(),
+                        "Rust test annotation observed in source.".to_owned(),
+                        commit,
+                    ));
+                }
+            }
+            if relative.ends_with("/src/main.rs")
+                || relative == "src/main.rs"
+                || relative.contains("/src/bin/")
+            {
+                facts.push(repository_fact(
+                    RepositoryFactKind::Binary,
+                    Some(relative.clone()),
+                    relative.clone(),
+                    "Rust binary source.".to_owned(),
+                    commit,
+                ));
+            }
+            if relative.contains("/tests/") || relative.starts_with("tests/") {
+                facts.push(repository_fact(
+                    RepositoryFactKind::Test,
+                    Some(relative.clone()),
+                    relative.clone(),
+                    "Rust integration-test source.".to_owned(),
+                    commit,
+                ));
+            }
+        }
+        if ["toml", "json", "yaml", "yml"].contains(&extension) {
+            facts.push(repository_fact(
+                RepositoryFactKind::Configuration,
+                Some(relative.clone()),
+                relative.clone(),
+                "Repository configuration file.".to_owned(),
+                commit,
+            ));
+        }
+        if relative.contains("/migrations/") || relative.starts_with("migrations/") {
+            facts.push(repository_fact(
+                RepositoryFactKind::Migration,
+                Some(relative.clone()),
+                relative.clone(),
+                "Repository migration file.".to_owned(),
+                commit,
+            ));
+        }
+        if relative.contains("schema") || extension == "sql" {
+            facts.push(repository_fact(
+                RepositoryFactKind::Schema,
+                Some(relative.clone()),
+                relative.clone(),
+                "Repository API or persistence schema file.".to_owned(),
+                commit,
+            ));
+        }
+    }
+    facts.sort_by(|left, right| {
+        (&left.kind, &left.path, &left.subject, &left.statement).cmp(&(
+            &right.kind,
+            &right.path,
+            &right.subject,
+            &right.statement,
+        ))
+    });
+    facts.dedup();
+    let mut index = RepositoryIndex {
+        schema_version: 1,
+        commit: commit.to_owned(),
+        facts,
+        artifact_hash: String::new(),
+    };
+    index.artifact_hash = repository_index_hash(&index)?;
+    Ok(index)
+}
+
+/// Serializes a repository index in canonical JSON form.
+pub fn canonical_repository_index_bytes(index: &RepositoryIndex) -> Result<Vec<u8>, SourceError> {
+    let mut payload = index.clone();
+    payload.artifact_hash.clear();
+    let mut bytes = serde_json::to_vec(&payload).map_err(|error| SourceError::InvalidToml {
+        kind: "repository index JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Derives a deterministic architecture projection from observed repository facts.
+pub fn architecture_snapshot(index: &RepositoryIndex) -> Result<ArchitectureSnapshot, SourceError> {
+    let mut nodes = Vec::new();
+    for fact in &index.facts {
+        let kind = match fact.kind {
+            RepositoryFactKind::WorkspaceMember => ArchitectureKind::Component,
+            RepositoryFactKind::Module => ArchitectureKind::Module,
+            RepositoryFactKind::Test => ArchitectureKind::TestBoundary,
+            _ => continue,
+        };
+        let node_id = NodeId::new(format!(
+            "blueprint.architecture.{}",
+            slug(&format!("{:?}-{}", kind, fact.subject))
+        ))
+        .map_err(SourceError::from)?;
+        nodes.push(ArchitectureNode {
+            node: NodeRef {
+                id: node_id,
+                version: TermVersion::new(1).map_err(|_| SourceError::MissingRequired {
+                    field: "architecture node version",
+                })?,
+            },
+            kind,
+            name: fact.subject.clone(),
+            source: fact.path.clone(),
+            provenance: DerivationProvenance::Deterministic,
+        });
+    }
+    nodes.sort_by(|left, right| left.node.cmp(&right.node));
+    nodes.dedup_by(|left, right| left.node == right.node);
+    let mut relationships = Vec::new();
+    for component in nodes
+        .iter()
+        .filter(|node| node.kind == ArchitectureKind::Component)
+    {
+        for module in nodes
+            .iter()
+            .filter(|node| node.kind == ArchitectureKind::Module)
+        {
+            if module
+                .source
+                .as_deref()
+                .is_some_and(|source| source.starts_with(&component.name))
+            {
+                relationships.push(ArchitectureRelationship {
+                    from: component.node.clone(),
+                    to: module.node.clone(),
+                    relationship: "OWNS".to_owned(),
+                    provenance: DerivationProvenance::Deterministic,
+                });
+            }
+        }
+    }
+    relationships.sort_by(|left, right| {
+        (&left.from, &left.to, &left.relationship).cmp(&(
+            &right.from,
+            &right.to,
+            &right.relationship,
+        ))
+    });
+    let mut snapshot = ArchitectureSnapshot {
+        schema_version: 1,
+        commit: index.commit.clone(),
+        nodes,
+        relationships,
+        artifact_hash: String::new(),
+    };
+    snapshot.artifact_hash = architecture_snapshot_hash(&snapshot)?;
+    Ok(snapshot)
+}
+
+/// Serializes an architecture snapshot in canonical JSON form.
+pub fn canonical_architecture_snapshot_bytes(
+    snapshot: &ArchitectureSnapshot,
+) -> Result<Vec<u8>, SourceError> {
+    let mut payload = snapshot.clone();
+    payload.artifact_hash.clear();
+    let mut bytes = serde_json::to_vec(&payload).map_err(|error| SourceError::InvalidToml {
+        kind: "architecture snapshot JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Calculates an explainable repository impact cone from observed facts.
+pub fn repository_change_cone(
+    index: &RepositoryIndex,
+    changed_paths: &[String],
+    forbidden_patterns: &[String],
+) -> RepositoryChangeCone {
+    let mut changed = changed_paths
+        .iter()
+        .map(|path| path.trim_matches('/').to_owned())
+        .filter(|path| !path.is_empty())
+        .collect::<Vec<_>>();
+    changed.sort();
+    changed.dedup();
+    let affects = |path: &str| {
+        changed.iter().any(|root| {
+            path == root
+                || path.starts_with(&format!("{root}/"))
+                || root.starts_with(&format!("{path}/"))
+        })
+    };
+    let affected_modules = index
+        .facts
+        .iter()
+        .filter(|fact| fact.kind == RepositoryFactKind::Module)
+        .filter_map(|fact| fact.path.as_ref())
+        .filter(|path| affects(path))
+        .cloned()
+        .collect::<Vec<_>>();
+    let affected_stems = affected_modules
+        .iter()
+        .filter_map(|path| Path::new(path).file_stem().and_then(|stem| stem.to_str()))
+        .collect::<Vec<_>>();
+    let affected_interfaces = index
+        .facts
+        .iter()
+        .filter(|fact| fact.kind == RepositoryFactKind::Symbol)
+        .filter(|fact| fact.path.as_deref().is_some_and(affects))
+        .map(|fact| fact.subject.clone())
+        .filter(|subject| subject.starts_with("pub "))
+        .collect::<Vec<_>>();
+    let required_tests = index
+        .facts
+        .iter()
+        .filter(|fact| fact.kind == RepositoryFactKind::Test)
+        .filter(|fact| {
+            fact.path.as_deref().is_some_and(|path| {
+                affects(path) || affected_stems.iter().any(|stem| path.contains(stem))
+            })
+        })
+        .map(|fact| fact.path.clone().unwrap_or_else(|| fact.subject.clone()))
+        .collect::<Vec<_>>();
+    let likely_migrations = index
+        .facts
+        .iter()
+        .filter(|fact| fact.kind == RepositoryFactKind::Migration)
+        .filter_map(|fact| fact.path.clone())
+        .collect::<Vec<_>>();
+    let forbidden_paths = index
+        .facts
+        .iter()
+        .filter_map(|fact| fact.path.clone())
+        .filter(|path| {
+            forbidden_patterns
+                .iter()
+                .any(|pattern| path.contains(pattern))
+        })
+        .collect::<Vec<_>>();
+    let affected_components = index
+        .facts
+        .iter()
+        .filter(|fact| fact.kind == RepositoryFactKind::WorkspaceMember)
+        .filter(|fact| affects(&fact.subject))
+        .map(|fact| fact.subject.clone())
+        .collect::<Vec<_>>();
+    let unaffected_components = index
+        .facts
+        .iter()
+        .filter(|fact| fact.kind == RepositoryFactKind::WorkspaceMember)
+        .map(|fact| fact.subject.clone())
+        .filter(|component| !affected_components.contains(component))
+        .collect::<Vec<_>>();
+    let mut parallel_conflicts = Vec::new();
+    for (index, left) in changed.iter().enumerate() {
+        for right in changed.iter().skip(index + 1) {
+            if left.starts_with(&format!("{right}/")) || right.starts_with(&format!("{left}/")) {
+                parallel_conflicts.push(format!("overlapping change roots: `{left}` and `{right}"));
+            }
+        }
+    }
+    RepositoryChangeCone {
+        commit: index.commit.clone(),
+        changed_paths: changed,
+        affected_modules,
+        affected_interfaces,
+        required_tests,
+        likely_migrations,
+        forbidden_paths,
+        unaffected_components,
+        parallel_conflicts,
+    }
+}
+
+fn repository_fact(
+    kind: RepositoryFactKind,
+    path: Option<String>,
+    subject: String,
+    statement: String,
+    commit: &str,
+) -> RepositoryFact {
+    RepositoryFact {
+        kind,
+        path,
+        subject,
+        statement,
+        commit: commit.to_owned(),
+        provenance: DerivationProvenance::Deterministic,
+    }
+}
+
+fn collect_cargo_table(
+    cargo: &toml::Value,
+    name: &str,
+    kind: RepositoryFactKind,
+    facts: &mut Vec<RepositoryFact>,
+    commit: &str,
+) {
+    if let Some(table) = cargo.get(name).and_then(toml::Value::as_table) {
+        collect_cargo_value_table(
+            &toml::Value::Table(table.clone()),
+            name,
+            kind,
+            facts,
+            commit,
+        );
+    }
+}
+
+fn collect_cargo_value_table(
+    value: &toml::Value,
+    name: &str,
+    kind: RepositoryFactKind,
+    facts: &mut Vec<RepositoryFact>,
+    commit: &str,
+) {
+    if let Some(table) = value.as_table() {
+        for dependency in table.keys() {
+            facts.push(repository_fact(
+                kind,
+                Some("Cargo.toml".to_owned()),
+                dependency.clone(),
+                format!("Cargo {name} entry `{dependency}`."),
+                commit,
+            ));
+        }
+    }
+}
+
+fn collect_repository_files(
+    root: &Path,
+    current: &Path,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), SourceError> {
+    for entry in fs::read_dir(current).map_err(|source| SourceError::Io {
+        path: current.to_owned(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| SourceError::Io {
+            path: current.to_owned(),
+            source,
+        })?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if [".git", "target", ".blueprint"].contains(&name.as_str()) {
+                continue;
+            }
+            collect_repository_files(root, &path, files)?;
+        } else if path.is_file() && path.strip_prefix(root).is_ok() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(())
+}
+
+fn slug(value: &str) -> String {
+    let mut output = String::new();
+    for character in value.to_ascii_lowercase().chars() {
+        if character.is_ascii_alphanumeric() {
+            output.push(character);
+        } else if !output.ends_with('-') {
+            output.push('-');
+        }
+    }
+    output.trim_matches('-').to_owned()
+}
+
+fn repository_index_hash(index: &RepositoryIndex) -> Result<String, SourceError> {
+    let mut payload = index.clone();
+    payload.artifact_hash.clear();
+    let bytes = serde_json::to_vec(&payload).map_err(|error| SourceError::InvalidToml {
+        kind: "repository index JSON",
+        message: error.to_string(),
+    })?;
+    Ok(hex_digest(&Sha256::digest(bytes)))
+}
+
+fn architecture_snapshot_hash(snapshot: &ArchitectureSnapshot) -> Result<String, SourceError> {
+    let mut payload = snapshot.clone();
+    payload.artifact_hash.clear();
+    let bytes = serde_json::to_vec(&payload).map_err(|error| SourceError::InvalidToml {
+        kind: "architecture snapshot JSON",
+        message: error.to_string(),
+    })?;
+    Ok(hex_digest(&Sha256::digest(bytes)))
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    output
+}
+
 fn goal_path(root: &Path, goal: &GoalSource) -> PathBuf {
     root.join(".blueprint/goals")
         .join(format!("{}-v{}.md", goal.id.as_str(), goal.version.get()))
@@ -928,11 +1548,17 @@ const fn invalidation_direction(value: InvalidationDirection) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_goal, parse_graph_edge, parse_graph_node, parse_term, read_decision_kernel,
-        read_outcome_proof_contract, render_goal, render_graph_edge, render_graph_node,
-        render_term, write_decision_kernel, write_outcome_proof_contract,
+        architecture_snapshot, canonical_architecture_snapshot_bytes,
+        canonical_repository_index_bytes, load_repository_index, parse_goal, parse_graph_edge,
+        parse_graph_node, parse_term, read_architecture_snapshot, read_decision_kernel,
+        read_outcome_proof_contract, read_repository_index, render_goal, render_graph_edge,
+        render_graph_node, render_term, repository_change_cone, write_architecture_snapshot,
+        write_decision_kernel, write_outcome_proof_contract, write_repository_index,
     };
-    use blueprint_domain::{NodeId, NodeRef, OutcomeProofContract, SourceRef, TermVersion};
+    use blueprint_domain::{
+        ArchitectureKind, NodeId, NodeRef, OutcomeProofContract, RepositoryFactKind, SourceRef,
+        TermVersion,
+    };
 
     const TERM: &str = r#"+++
 id = "language.semantic-term"
@@ -1070,6 +1696,84 @@ The evaluation explicitly tests the requirement.
         let path = write_decision_kernel(root.path(), &kernel, &bytes)?;
         assert!(path.ends_with("blueprint.decision.chair-rental-evidence.json"));
         assert_eq!(kernel, read_decision_kernel(root.path(), &kernel.id)?);
+        Ok(())
+    }
+
+    #[test]
+    fn rust_repository_index_and_architecture_are_deterministic_and_source_traced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir_all(root.path().join("src"))?;
+        std::fs::create_dir_all(root.path().join("tests"))?;
+        std::fs::create_dir_all(root.path().join("crates/example"))?;
+        std::fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/example\"]\n\n[workspace.dependencies]\nserde = \"1\"\n",
+        )?;
+        std::fs::write(
+            root.path().join("src/lib.rs"),
+            "use serde::Serialize;\npub struct Example;\n#[test]\nfn proves_example() {}\n",
+        )?;
+        std::fs::write(
+            root.path().join("tests/integration.rs"),
+            "#[test]\nfn integration() {}\n",
+        )?;
+        let first = load_repository_index(root.path(), "abc123")?;
+        let second = load_repository_index(root.path(), "abc123")?;
+        assert_eq!(first, second);
+        assert!(
+            first
+                .facts
+                .iter()
+                .any(|fact| fact.kind == RepositoryFactKind::Dependency)
+        );
+        assert!(
+            first
+                .facts
+                .iter()
+                .any(|fact| fact.kind == RepositoryFactKind::Symbol)
+        );
+        assert_eq!(
+            canonical_repository_index_bytes(&first)?,
+            canonical_repository_index_bytes(&second)?
+        );
+        let index_bytes = serde_json::to_vec(&first)?;
+        write_repository_index(root.path(), &first, &index_bytes)?;
+        assert_eq!(first, read_repository_index(root.path(), "abc123")?);
+        let architecture = architecture_snapshot(&first)?;
+        assert!(
+            architecture
+                .nodes
+                .iter()
+                .any(|node| node.kind == ArchitectureKind::Module)
+        );
+        assert_eq!(
+            canonical_architecture_snapshot_bytes(&architecture)?,
+            canonical_architecture_snapshot_bytes(&architecture)?
+        );
+        let architecture_bytes = serde_json::to_vec(&architecture)?;
+        write_architecture_snapshot(root.path(), &architecture, &architecture_bytes)?;
+        assert_eq!(
+            architecture,
+            read_architecture_snapshot(root.path(), "abc123")?
+        );
+        let cone =
+            repository_change_cone(&first, &["src/lib.rs".to_owned()], &["src/bin".to_owned()]);
+        assert!(
+            cone.affected_modules
+                .iter()
+                .any(|path| path == "src/lib.rs")
+        );
+        assert!(
+            cone.affected_interfaces
+                .iter()
+                .any(|symbol| symbol.starts_with("pub struct Example"))
+        );
+        assert!(
+            cone.unaffected_components
+                .iter()
+                .any(|member| member == "crates/example")
+        );
         Ok(())
     }
 }

@@ -636,6 +636,31 @@ pub fn dependent_goals_for_obligation(
     Ok(goals)
 }
 
+/// Returns architecture nodes in a compiled decision's exact dependency cone.
+pub fn affected_architecture_nodes(
+    graph: &GraphState,
+    changed_decision: &NodeRef,
+) -> Result<Vec<NodeRef>, EngineError> {
+    let cone = dependency_cone(graph, changed_decision)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let mut nodes = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.kind,
+                blueprint_domain::NodeKind::ArchitectureComponent
+                    | blueprint_domain::NodeKind::Interface
+            )
+        })
+        .map(blueprint_domain::GraphNode::reference)
+        .filter(|node| cone.contains(node))
+        .collect::<Vec<_>>();
+    nodes.sort();
+    Ok(nodes)
+}
+
 /// Marks every and only node in the changed root's dependency cone stale.
 pub fn invalidate_transitively(
     graph: &GraphState,
@@ -1642,7 +1667,7 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
-        PassOutput, answer_goal_question, canonical_artifact_bytes,
+        PassOutput, affected_architecture_nodes, answer_goal_question, canonical_artifact_bytes,
         canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
         canonical_graph_artifact_bytes, canonical_outcome_proof_bytes,
         compile_chair_rental_decision, compile_goal_proposal, compile_graph,
@@ -2259,6 +2284,32 @@ mod tests {
         let goals = dependent_goals_for_obligation(&graph, &changed)?;
         assert_eq!(goals.len(), 1);
         assert_eq!(goals[0].id.as_str(), "blueprint.goal.affected");
+        Ok(())
+    }
+
+    #[test]
+    fn affected_architecture_query_is_exact() -> Result<(), Box<dyn std::error::Error>> {
+        let mut graph = graph()?;
+        let decision = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Decision)
+            .ok_or("missing decision")?
+            .clone();
+        let component = graph_node(
+            "blueprint.component.affected",
+            NodeKind::ArchitectureComponent,
+        )?;
+        graph.edges.push(graph_edge(
+            "blueprint.edge.decision-component",
+            Relationship::Constrains,
+            &decision,
+            &component,
+            InvalidationDirection::FromTo,
+        )?);
+        graph.nodes.push(component.clone());
+        let affected = affected_architecture_nodes(&graph, &decision.reference())?;
+        assert_eq!(affected, vec![component.reference()]);
         Ok(())
     }
 

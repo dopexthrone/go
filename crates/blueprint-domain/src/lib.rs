@@ -815,6 +815,164 @@ pub struct DecisionKernel {
     pub selection_rationale: Option<String>,
 }
 
+/// Closed categories for deterministic repository observations.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryFactKind {
+    /// Cargo workspace member.
+    WorkspaceMember,
+    /// Cargo dependency declaration.
+    Dependency,
+    /// Rust module or source file.
+    Module,
+    /// Public or private Rust symbol.
+    Symbol,
+    /// Rust import.
+    Import,
+    /// Cargo feature.
+    Feature,
+    /// Executable target.
+    Binary,
+    /// Configuration file.
+    Configuration,
+    /// Migration file.
+    Migration,
+    /// API or protocol schema.
+    Schema,
+    /// Test source or test function.
+    Test,
+    /// Ownership boundary inferred from workspace membership.
+    OwnershipBoundary,
+    /// Commit identity supplied by the caller.
+    Commit,
+    /// Diff identity supplied by the caller.
+    Diff,
+}
+
+/// One source-traceable repository observation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RepositoryFact {
+    /// Observation category.
+    pub kind: RepositoryFactKind,
+    /// Repository-relative source path, when applicable.
+    pub path: Option<String>,
+    /// Stable subject extracted from the source.
+    pub subject: String,
+    /// Bounded observation statement.
+    pub statement: String,
+    /// Commit identity used for extraction.
+    pub commit: String,
+    /// Extraction provenance is deterministic source observation.
+    pub provenance: DerivationProvenance,
+}
+
+/// Deterministic Rust repository index.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RepositoryIndex {
+    /// Index schema version.
+    pub schema_version: u32,
+    /// Repository commit from which facts were observed.
+    pub commit: String,
+    /// All extracted, source-traceable observations.
+    pub facts: Vec<RepositoryFact>,
+    /// Lowercase SHA-256 of canonical index bytes excluding this field.
+    pub artifact_hash: String,
+}
+
+/// Architecture node categories observed or proposed by M5.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchitectureKind {
+    /// Workspace or crate component.
+    Component,
+    /// Rust module.
+    Module,
+    /// Public interface or symbol boundary.
+    Interface,
+    /// Data owner.
+    DataOwner,
+    /// Persistence boundary.
+    PersistenceBoundary,
+    /// External system.
+    ExternalSystem,
+    /// Process.
+    Process,
+    /// Event.
+    Event,
+    /// Deployment unit.
+    DeploymentUnit,
+    /// Trust boundary.
+    TrustBoundary,
+    /// Test boundary.
+    TestBoundary,
+}
+
+/// Typed architecture node with fact/proposal provenance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ArchitectureNode {
+    /// Stable graph-shaped identity.
+    pub node: NodeRef,
+    /// Architecture category.
+    pub kind: ArchitectureKind,
+    /// Human-readable name.
+    pub name: String,
+    /// Source path or observation reference.
+    pub source: Option<String>,
+    /// Observed or proposed state.
+    pub provenance: DerivationProvenance,
+}
+
+/// Typed architecture relationship with explicit provenance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ArchitectureRelationship {
+    /// Source node.
+    pub from: NodeRef,
+    /// Target node.
+    pub to: NodeRef,
+    /// Closed relationship vocabulary shared with M5 design.
+    pub relationship: String,
+    /// Observed or proposed state.
+    pub provenance: DerivationProvenance,
+}
+
+/// Deterministic architecture projection produced from repository facts.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ArchitectureSnapshot {
+    /// Snapshot schema version.
+    pub schema_version: u32,
+    /// Commit identity of the source index.
+    pub commit: String,
+    /// Typed nodes.
+    pub nodes: Vec<ArchitectureNode>,
+    /// Provenance-bearing relationships.
+    pub relationships: Vec<ArchitectureRelationship>,
+    /// Lowercase SHA-256 of canonical snapshot bytes excluding this field.
+    pub artifact_hash: String,
+}
+
+/// Explainable repository impact of one compiled decision change.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RepositoryChangeCone {
+    /// Commit identity of the indexed repository.
+    pub commit: String,
+    /// Decision or change roots supplied by the caller.
+    pub changed_paths: Vec<String>,
+    /// Affected Rust modules.
+    pub affected_modules: Vec<String>,
+    /// Public symbols/interfaces in affected modules.
+    pub affected_interfaces: Vec<String>,
+    /// Tests likely required by the affected modules.
+    pub required_tests: Vec<String>,
+    /// Migrations likely implicated by the change.
+    pub likely_migrations: Vec<String>,
+    /// Explicitly forbidden paths that overlap the change.
+    pub forbidden_paths: Vec<String>,
+    /// Workspace components outside the affected cone.
+    pub unaffected_components: Vec<String>,
+    /// Explainable parallel-work conflicts.
+    pub parallel_conflicts: Vec<String>,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {
