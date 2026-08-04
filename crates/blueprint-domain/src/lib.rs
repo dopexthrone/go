@@ -1249,6 +1249,38 @@ pub struct DifferentialReport {
     pub eligible_for_review: bool,
 }
 
+/// Human-controlled disposition for a candidate compiler promotion.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PromotionDisposition {
+    /// Candidate is reviewable but has not been authorized.
+    ReviewRequired,
+    /// Human approval authorizes promotion after all gates pass.
+    HumanApproved,
+    /// Candidate is explicitly rejected and cannot be promoted.
+    Rejected,
+}
+
+/// Evidence-bound review state for promoting a candidate compiler.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SelfHostingReview {
+    /// Trusted compiler release that performs validation.
+    pub trusted_compiler: String,
+    /// Candidate compiler release or commit under review.
+    pub candidate_compiler: String,
+    /// Canonical frozen-corpus manifest digest.
+    pub corpus_manifest_hash: String,
+    /// Differential output produced by the trusted compiler.
+    pub differential: DifferentialReport,
+    /// Protected subsystems touched by the candidate.
+    pub protected_subsystems: Vec<String>,
+    /// Human approval evidence, required when protected subsystems change.
+    pub approval_evidence: Option<String>,
+    /// Known rollback commit or release reference.
+    pub rollback_reference: String,
+    /// Promotion remains explicit state rather than an implicit side effect.
+    pub disposition: PromotionDisposition,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {

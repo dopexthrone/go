@@ -8,9 +8,9 @@ use blueprint_domain::{
     GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
     LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
     OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
-    PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SemanticCandidate,
-    SemanticClosure, SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm,
-    TermId, TermRef, TermVersion,
+    PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingReview,
+    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -826,6 +826,77 @@ pub fn validate_frozen_corpus_manifest(
         serde_json::to_vec(&canonical).map_err(|_| CorpusValidationError::ManifestHashMismatch)?;
     if lowercase_hex(&Sha256::digest(bytes)) != manifest.manifest_hash {
         return Err(CorpusValidationError::ManifestHashMismatch);
+    }
+    Ok(())
+}
+
+/// Typed failures for the explicit self-hosting promotion gate.
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum SelfHostingReviewError {
+    /// A required review identity or rollback reference is empty.
+    #[error("self-hosting review field `{0}` must not be empty")]
+    EmptyField(&'static str),
+    /// The differential report does not describe this review's compilers.
+    #[error("self-hosting review compiler identities do not match its differential report")]
+    CompilerMismatch,
+    /// A frozen-corpus hash is not a lowercase SHA-256 digest.
+    #[error("self-hosting review has an invalid corpus manifest hash")]
+    InvalidManifestHash,
+    /// Candidate output differences require review before promotion.
+    #[error("self-hosting review contains differential output differences")]
+    DifferentialNotEligible,
+    /// A protected subsystem change lacks explicit human approval evidence.
+    #[error("protected subsystem changes require human approval evidence")]
+    ProtectedChangeNeedsApproval,
+    /// Protected subsystem names must be canonical and unique.
+    #[error("protected subsystem list is not canonical")]
+    NonCanonicalProtectedSubsystems,
+}
+
+/// Validates the self-hosting review gate without authorizing promotion.
+pub fn validate_self_hosting_review(
+    review: &SelfHostingReview,
+) -> Result<(), SelfHostingReviewError> {
+    if review.trusted_compiler.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("trusted_compiler"));
+    }
+    if review.candidate_compiler.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("candidate_compiler"));
+    }
+    if review.rollback_reference.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("rollback_reference"));
+    }
+    if review.corpus_manifest_hash.len() != 64
+        || !review
+            .corpus_manifest_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(SelfHostingReviewError::InvalidManifestHash);
+    }
+    if review.differential.trusted_compiler != review.trusted_compiler
+        || review.differential.candidate_compiler != review.candidate_compiler
+    {
+        return Err(SelfHostingReviewError::CompilerMismatch);
+    }
+    if !review.differential.eligible_for_review {
+        return Err(SelfHostingReviewError::DifferentialNotEligible);
+    }
+    let mut canonical = review.protected_subsystems.clone();
+    canonical.sort();
+    canonical.dedup();
+    if canonical != review.protected_subsystems
+        || canonical.iter().any(|value| value.trim().is_empty())
+    {
+        return Err(SelfHostingReviewError::NonCanonicalProtectedSubsystems);
+    }
+    if !canonical.is_empty()
+        && review
+            .approval_evidence
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(SelfHostingReviewError::ProtectedChangeNeedsApproval);
     }
     Ok(())
 }
@@ -1993,16 +2064,17 @@ mod tests {
         compile_outcome_proof_contract, compile_project, dependency_cone,
         dependent_goals_for_obligation, invalidate_transitively, select_ready_objective, tests_for,
         unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel, validate_frozen_corpus_manifest,
+        validate_decision_kernel, validate_frozen_corpus_manifest, validate_self_hosting_review,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
-        DecisionLifecycle, DecisionPhrase, EdgeId, FrozenCorpusManifest, GoalId,
-        GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
-        GraphNode, GraphState, InvalidationDirection, LoopDecision, LoopStopReason, NodeId,
-        NodeKind, NodeStatus, ObjectiveStatus, PassId, ProjectSource, Relationship, Reversibility,
-        SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash,
-        SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        DecisionLifecycle, DecisionPhrase, DifferentialReport, EdgeId, FrozenCorpusManifest,
+        GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
+        GraphEdge, GraphNode, GraphState, InvalidationDirection, LoopDecision, LoopStopReason,
+        NodeId, NodeKind, NodeStatus, ObjectiveStatus, PassId, ProjectSource, PromotionDisposition,
+        Relationship, Reversibility, SelfHostingReview, SemanticCandidate, SemanticClosureClaim,
+        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
+        TermVersion,
     };
     use sha2::Digest;
     use std::collections::BTreeSet;
@@ -2947,6 +3019,31 @@ mod tests {
             ],
         )?;
         assert_eq!(left, right);
+        Ok(())
+    }
+
+    #[test]
+    fn self_hosting_review_requires_clean_diff_rollback_and_protected_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let report = DifferentialReport {
+            trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+            candidate_compiler: "candidate-commit".to_owned(),
+            differences: Vec::new(),
+            eligible_for_review: true,
+        };
+        let mut review = SelfHostingReview {
+            trusted_compiler: report.trusted_compiler.clone(),
+            candidate_compiler: report.candidate_compiler.clone(),
+            corpus_manifest_hash: "a".repeat(64),
+            differential: report,
+            protected_subsystems: vec!["semantic-term-lifecycle".to_owned()],
+            approval_evidence: None,
+            rollback_reference: "blueprint-m8-v0.9.0".to_owned(),
+            disposition: PromotionDisposition::ReviewRequired,
+        };
+        assert!(validate_self_hosting_review(&review).is_err());
+        review.approval_evidence = Some("human approval record".to_owned());
+        validate_self_hosting_review(&review)?;
         Ok(())
     }
 }

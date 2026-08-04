@@ -7,7 +7,8 @@ use blueprint_domain::{
     GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IdentifierError,
     InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
     ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
-    RepositoryIndex, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+    RepositoryIndex, SelfHostingReview, SemanticTerm, SourceHash, SourceRef, TermId, TermRef,
+    TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1104,6 +1105,61 @@ pub fn canonical_differential_report_bytes(
     Ok(bytes)
 }
 
+/// Writes an immutable self-hosting review to Git-backed promotion evidence.
+pub fn write_self_hosting_review(
+    root: &Path,
+    review: &SelfHostingReview,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/self-hosting");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join(format!("{}.json", slug(&review.candidate_compiler)));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads a self-hosting review by candidate compiler identity.
+pub fn read_self_hosting_review(
+    root: &Path,
+    candidate_compiler: &str,
+) -> Result<SelfHostingReview, SourceError> {
+    let path = root
+        .join(".blueprint/self-hosting")
+        .join(format!("{}.json", slug(candidate_compiler)));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "self-hosting review JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes self-hosting review evidence with canonical list ordering.
+pub fn canonical_self_hosting_review_bytes(
+    review: &SelfHostingReview,
+) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = review.clone();
+    canonical.protected_subsystems.sort();
+    canonical
+        .differential
+        .differences
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "self-hosting review JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 /// Extracts the deterministic, file-authoritative index of a Rust repository.
 pub fn load_repository_index(root: &Path, commit: &str) -> Result<RepositoryIndex, SourceError> {
     let commit = commit.trim();
@@ -1963,23 +2019,24 @@ mod tests {
         canonical_architecture_snapshot_bytes, canonical_build_loop_state_bytes,
         canonical_build_objective_bytes, canonical_differential_report_bytes,
         canonical_execution_record_bytes, canonical_frozen_corpus_manifest_bytes,
-        canonical_repository_index_bytes, load_repository_index, parse_goal, parse_graph_edge,
-        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
-        read_build_loop_state, read_build_objective, read_decision_kernel,
-        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
-        read_outcome_proof_contract, read_repository_index, render_goal, render_graph_edge,
+        canonical_repository_index_bytes, canonical_self_hosting_review_bytes,
+        load_repository_index, parse_goal, parse_graph_edge, parse_graph_node, parse_term,
+        read_action_packet, read_architecture_snapshot, read_build_loop_state,
+        read_build_objective, read_decision_kernel, read_differential_report,
+        read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
+        read_repository_index, read_self_hosting_review, render_goal, render_graph_edge,
         render_graph_node, render_term, repository_change_cone, run_bounded_command,
         write_action_packet, write_architecture_snapshot, write_build_loop_state,
         write_build_objective, write_decision_kernel, write_differential_report,
         write_execution_record, write_frozen_corpus_manifest, write_outcome_proof_contract,
-        write_repository_index,
+        write_repository_index, write_self_hosting_review,
     };
     use blueprint_domain::{
         ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
         DifferentialDifference, DifferentialReport, ExecutionRecord, ExecutionStatus,
         FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
-        RepositoryFactKind, Reversibility, SourceRef, TermId, TermRef, TermVersion,
-        ValidationResult,
+        PromotionDisposition, RepositoryFactKind, Reversibility, SelfHostingReview, SourceRef,
+        TermId, TermRef, TermVersion, ValidationResult,
     };
 
     const TERM: &str = r#"+++
@@ -2386,6 +2443,34 @@ The evaluation explicitly tests the requirement.
         assert_eq!(
             read_differential_report(root.path(), "candidate/commit")?,
             report
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn self_hosting_review_round_trips_as_git_backed_promotion_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let review = SelfHostingReview {
+            trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+            candidate_compiler: "candidate/commit".to_owned(),
+            corpus_manifest_hash: "a".repeat(64),
+            differential: DifferentialReport {
+                trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+                candidate_compiler: "candidate/commit".to_owned(),
+                differences: Vec::new(),
+                eligible_for_review: true,
+            },
+            protected_subsystems: vec!["semantic-term-lifecycle".to_owned()],
+            approval_evidence: Some("human approval record".to_owned()),
+            rollback_reference: "blueprint-m8-v0.9.0".to_owned(),
+            disposition: PromotionDisposition::ReviewRequired,
+        };
+        let bytes = canonical_self_hosting_review_bytes(&review)?;
+        write_self_hosting_review(root.path(), &review, &bytes)?;
+        assert_eq!(
+            read_self_hosting_review(root.path(), "candidate/commit")?,
+            review
         );
         Ok(())
     }
