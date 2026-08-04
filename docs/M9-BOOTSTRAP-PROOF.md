@@ -29,8 +29,9 @@ were hashed with SHA-256.
 | M1 graph compile | `a85ed863d507841d78dce2c3e387d02044828868c9c5de30b539ec4baeff4feb` | `a85ed863d507841d78dce2c3e387d02044828868c9c5de30b539ec4baeff4feb` | byte-identical |
 
 This proves trusted-version differential compatibility for the exercised M0
-and M1 corpus. It does not yet prove autonomous compiler promotion, protected
-subsystem authorization, or the complete M9 historical corpus categories.
+and M1 corpus. The promotion, protected-subsystem, and category-level gates
+are covered by the lifecycle, CLI, and engine evidence below; this table alone
+does not claim the full M9 exit.
 
 ## Negative differential path
 
