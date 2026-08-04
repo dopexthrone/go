@@ -13,6 +13,7 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+blueprint-engine = { path = "../blueprint-engine" }
 tempfile.workspace = true
 
 [lints]

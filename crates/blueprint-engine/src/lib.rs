@@ -1,7 +1,8 @@
 //! Replaceable compile-time passes and deterministic M0 artifact formation.
 
 use blueprint_domain::{
-    BlockingQuestion, CandidateDisposition, CandidateResolution, DerivationConfidence,
+    BlockingQuestion, CandidateDisposition, CandidateResolution, DecisionAlternative,
+    DecisionEvidence, DecisionId, DecisionKernel, DecisionLifecycle, DerivationConfidence,
     DerivationProvenance, DerivedGoalRecord, GoalCompilation, GoalId, GoalInteractionArtifact,
     GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason, NodeId, NodeRef, NodeStatus,
     OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
@@ -180,6 +181,12 @@ pub enum EngineError {
     /// M3 cannot derive an authoritative contract while a blocking hole remains.
     #[error("goal `{goal}` has unresolved blocking semantic holes")]
     UnresolvedOutcome { goal: GoalId },
+    /// Decision kernel field was empty or structurally inconsistent.
+    #[error("invalid decision kernel field `{field}`")]
+    InvalidDecisionKernel {
+        /// Kernel field that failed validation.
+        field: &'static str,
+    },
 }
 
 /// Ordered, duplicate-free collection of replaceable compiler passes.
@@ -1262,6 +1269,219 @@ fn outcome_proof_hash(contract: &OutcomeProofContract) -> Result<String, EngineE
     Ok(lowercase_hex(&Sha256::digest(bytes)))
 }
 
+/// Validates the complete M4 decision kernel without selecting an alternative.
+pub fn validate_decision_kernel(kernel: &DecisionKernel) -> Result<(), EngineError> {
+    if kernel.question.trim().is_empty() {
+        return Err(EngineError::InvalidDecisionKernel { field: "question" });
+    }
+    if kernel.scope.trim().is_empty() {
+        return Err(EngineError::InvalidDecisionKernel { field: "scope" });
+    }
+    for (field, values) in [
+        ("hard_constraints", &kernel.hard_constraints),
+        ("soft_criteria", &kernel.soft_criteria),
+        ("measurement_rules", &kernel.measurement_rules),
+        ("minimum_thresholds", &kernel.minimum_thresholds),
+        ("proof_obligations", &kernel.proof_obligations),
+        ("validation_tests", &kernel.validation_tests),
+    ] {
+        if values.is_empty() || values.iter().any(|value| value.trim().is_empty()) {
+            return Err(EngineError::InvalidDecisionKernel { field });
+        }
+    }
+    if kernel.alternatives.is_empty() {
+        return Err(EngineError::InvalidDecisionKernel {
+            field: "alternatives",
+        });
+    }
+    let mut ids = BTreeSet::new();
+    for alternative in &kernel.alternatives {
+        if alternative.id.trim().is_empty() || !ids.insert(alternative.id.clone()) {
+            return Err(EngineError::InvalidDecisionKernel {
+                field: "alternative.id",
+            });
+        }
+        if alternative.statement.trim().is_empty() {
+            return Err(EngineError::InvalidDecisionKernel {
+                field: "alternative.statement",
+            });
+        }
+    }
+    match (&kernel.lifecycle, &kernel.selected_alternative) {
+        (DecisionLifecycle::Compiled | DecisionLifecycle::Validated, Some(selected)) => {
+            let alternative = kernel
+                .alternatives
+                .iter()
+                .find(|alternative| alternative.id == *selected)
+                .ok_or(EngineError::InvalidDecisionKernel {
+                    field: "selected_alternative",
+                })?;
+            if !alternative.hard_constraint_violations.is_empty()
+                || !alternative.kernel_tests_passed
+                || kernel
+                    .selection_rationale
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+            {
+                return Err(EngineError::InvalidDecisionKernel {
+                    field: "selection_rationale_or_validity",
+                });
+            }
+        }
+        (DecisionLifecycle::Compiled | DecisionLifecycle::Validated, None) => {
+            return Err(EngineError::InvalidDecisionKernel {
+                field: "selected_alternative",
+            });
+        }
+        (_, _) => {}
+    }
+    Ok(())
+}
+
+/// Returns canonical, deterministically ordered decision-kernel bytes.
+pub fn canonical_decision_kernel_bytes(kernel: &DecisionKernel) -> Result<Vec<u8>, EngineError> {
+    validate_decision_kernel(kernel)?;
+    let mut canonical = kernel.clone();
+    canonical.governing_terms.sort();
+    canonical.hard_constraints.sort();
+    canonical.soft_criteria.sort();
+    canonical.measurement_rules.sort();
+    canonical.minimum_thresholds.sort();
+    canonical.assumptions.sort();
+    canonical.risks.sort();
+    canonical.consequences.sort();
+    canonical.proof_obligations.sort();
+    canonical.validation_tests.sort();
+    canonical
+        .alternatives
+        .sort_by(|left, right| left.id.cmp(&right.id));
+    for alternative in &mut canonical.alternatives {
+        alternative.hard_constraint_violations.sort();
+        alternative.consequences.sort();
+        alternative
+            .evidence
+            .sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    let mut bytes = serde_json::to_vec(&canonical)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Compiles the M4 chair-rental evidence decision used by the milestone proof.
+pub fn compile_chair_rental_decision() -> Result<DecisionKernel, EngineError> {
+    let mut kernel = DecisionKernel {
+        id: DecisionId::new("blueprint.decision.chair-rental-evidence")
+            .map_err(|error| EngineError::Serialization(error.to_string()))?,
+        lifecycle: DecisionLifecycle::Compiled,
+        side_state: None,
+        question: "What evidence confirms that a chair rental actually occurred?".to_owned(),
+        scope: "remote studio chair occupancy and rental reconciliation".to_owned(),
+        governing_terms: Vec::new(),
+        hard_constraints: vec![
+            "payment evidence is required".to_owned(),
+            "attendance or accountable manager confirmation is required".to_owned(),
+            "cancelled rentals cannot be counted as occupied".to_owned(),
+        ],
+        soft_criteria: vec![
+            "remote verifiability".to_owned(),
+            "dispute recoverability".to_owned(),
+        ],
+        measurement_rules: vec![
+            "count a rental only when every hard constraint is satisfied".to_owned(),
+            "preserve conflicting evidence as disputed".to_owned(),
+        ],
+        minimum_thresholds: vec!["all hard constraints pass".to_owned()],
+        alternatives: vec![
+            DecisionAlternative {
+                id: "payment-only".to_owned(),
+                statement: "payment received".to_owned(),
+                hard_constraint_violations: vec![
+                    "attendance or manager confirmation is missing".to_owned(),
+                ],
+                evidence: vec![DecisionEvidence {
+                    id: "payment".to_owned(),
+                    statement: "payment received".to_owned(),
+                    provenance: DerivationProvenance::CodexProposed,
+                }],
+                consequences: vec!["overstates occupancy when payment is refunded or unused".to_owned()],
+                kernel_tests_passed: false,
+            },
+            DecisionAlternative {
+                id: "payment-and-check-in".to_owned(),
+                statement: "payment received AND check-in recorded".to_owned(),
+                hard_constraint_violations: Vec::new(),
+                evidence: vec![DecisionEvidence {
+                    id: "check-in".to_owned(),
+                    statement: "check-in recorded".to_owned(),
+                    provenance: DerivationProvenance::CodexProposed,
+                }],
+                consequences: vec!["supports occupancy and reconciliation".to_owned()],
+                kernel_tests_passed: true,
+            },
+            DecisionAlternative {
+                id: "payment-and-accountable-confirmation".to_owned(),
+                statement: "payment received AND (check-in recorded OR manager confirmation recorded)".to_owned(),
+                hard_constraint_violations: Vec::new(),
+                evidence: vec![
+                    DecisionEvidence {
+                        id: "check-in".to_owned(),
+                        statement: "check-in recorded".to_owned(),
+                        provenance: DerivationProvenance::CodexProposed,
+                    },
+                    DecisionEvidence {
+                        id: "manager-confirmation".to_owned(),
+                        statement: "manager confirmation recorded".to_owned(),
+                        provenance: DerivationProvenance::CodexProposed,
+                    },
+                ],
+                consequences: vec![
+                    "supports occupancy".to_owned(),
+                    "supports payment reconciliation".to_owned(),
+                    "preserves remote management visibility".to_owned(),
+                    "exposes dispute and cancellation state".to_owned(),
+                    "requires payment, check-in, and manager-confirmation sources".to_owned(),
+                ],
+                kernel_tests_passed: true,
+            },
+        ],
+        evidence: vec![DecisionEvidence {
+            id: "decision-kernel-test".to_owned(),
+            statement: "Every alternative received the same hard-constraint and consequence tests.".to_owned(),
+            provenance: DerivationProvenance::Deterministic,
+        }],
+        assumptions: vec!["The manager is authorized to confirm attendance.".to_owned()],
+        risks: vec!["Conflicting check-in and manager evidence remains disputed.".to_owned()],
+        consequences: vec![
+            "occupancy state".to_owned(),
+            "payment reconciliation".to_owned(),
+            "remote management visibility".to_owned(),
+            "dispute state".to_owned(),
+            "cancellation handling".to_owned(),
+            "data sources".to_owned(),
+            "validation tests".to_owned(),
+        ],
+        reversibility: "The evidence rule can be superseded by a new version without rewriting this decision.".to_owned(),
+        proof_obligations: vec![
+            "Every accepted rental has payment and accountable attendance evidence.".to_owned(),
+            "Cancelled rentals are excluded.".to_owned(),
+        ],
+        validation_tests: vec![
+            "payment only is rejected".to_owned(),
+            "payment plus check-in is accepted".to_owned(),
+            "payment plus manager confirmation is accepted".to_owned(),
+            "cancelled rental is excluded".to_owned(),
+        ],
+        selected_alternative: Some("payment-and-accountable-confirmation".to_owned()),
+        selection_rationale: Some("It is the least restrictive alternative that satisfies every hard constraint and preserves accountable remote evidence.".to_owned()),
+    };
+    validate_decision_kernel(&kernel)?;
+    kernel
+        .alternatives
+        .sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(kernel)
+}
+
 fn goal_interaction_hash(artifact: &GoalInteractionArtifact) -> Result<String, EngineError> {
     let payload = GoalInteractionPayload {
         schema_version: artifact.schema_version,
@@ -1423,18 +1643,20 @@ mod tests {
     use super::{
         CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
         PassOutput, answer_goal_question, canonical_artifact_bytes,
-        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
-        canonical_outcome_proof_bytes, compile_goal_proposal, compile_graph,
+        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
+        canonical_graph_artifact_bytes, canonical_outcome_proof_bytes,
+        compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, dependency_cone,
         dependent_goals_for_obligation, invalidate_transitively, tests_for, unaffected_by,
-        validate_compilation_targets,
+        validate_compilation_targets, validate_decision_kernel,
     };
     use blueprint_domain::{
-        CandidateDisposition, DecisionPhrase, EdgeId, GoalId, GoalInteractionArtifact,
-        GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
-        InvalidationDirection, NodeId, NodeKind, NodeStatus, PassId, ProjectSource, Relationship,
-        SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash,
-        SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        CandidateDisposition, DecisionLifecycle, DecisionPhrase, EdgeId, GoalId,
+        GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
+        GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind, NodeStatus, PassId,
+        ProjectSource, Relationship, SemanticCandidate, SemanticClosureClaim,
+        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
+        TermVersion,
     };
     use std::collections::BTreeSet;
 
@@ -1598,6 +1820,45 @@ mod tests {
             9
         );
         assert_eq!(contract.relationships.len(), contract.records.len() - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn m4_chair_rental_kernel_rejects_invalid_alternative_and_compiles_rule()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let kernel = compile_chair_rental_decision()?;
+        assert_eq!(kernel.lifecycle, DecisionLifecycle::Compiled);
+        assert_eq!(
+            kernel.selected_alternative.as_deref(),
+            Some("payment-and-accountable-confirmation")
+        );
+        let payment_only = kernel
+            .alternatives
+            .iter()
+            .find(|alternative| alternative.id == "payment-only")
+            .ok_or("payment-only alternative missing")?;
+        assert!(!payment_only.hard_constraint_violations.is_empty());
+        assert_eq!(
+            kernel
+                .alternatives
+                .iter()
+                .find(|alternative| alternative.id == "payment-and-accountable-confirmation")
+                .ok_or("selected alternative missing")?
+                .statement,
+            "payment received AND (check-in recorded OR manager confirmation recorded)"
+        );
+        assert_eq!(
+            canonical_decision_kernel_bytes(&kernel)?,
+            canonical_decision_kernel_bytes(&kernel)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn m4_compiled_kernel_requires_valid_selection() -> Result<(), Box<dyn std::error::Error>> {
+        let mut kernel = compile_chair_rental_decision()?;
+        kernel.selected_alternative = Some("payment-only".to_owned());
+        assert!(validate_decision_kernel(&kernel).is_err());
         Ok(())
     }
 

@@ -663,6 +663,158 @@ pub struct OutcomeProofContract {
     pub artifact_hash: String,
 }
 
+/// Stable identity for one compiled decision.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DecisionId(String);
+
+impl DecisionId {
+    /// Validates and constructs a decision identifier.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        validate_hierarchical_id("decision", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Returns canonical identifier text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DecisionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Serialize for DecisionId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for DecisionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Main decision lifecycle state.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionLifecycle {
+    /// Decision has been discovered but not framed.
+    Discovered,
+    /// Scope and kernel are being framed.
+    Framing,
+    /// Meaning prevents further work.
+    BlockedByMeaning,
+    /// Alternatives are being enumerated.
+    ExploringAlternatives,
+    /// Valid alternatives are being compared.
+    Evaluating,
+    /// A selection has been compiled.
+    Compiled,
+    /// Selection has been implemented by a later milestone.
+    Implemented,
+    /// Implementation is under validation.
+    Validating,
+    /// Implementation has passed validation.
+    Validated,
+}
+
+/// Side state that supersedes the main decision lifecycle.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionSideState {
+    /// Governing meaning changed and prior work is stale.
+    Invalidated,
+    /// A newer decision replaced this one.
+    Superseded,
+    /// The decision was rejected.
+    Rejected,
+}
+
+/// Evidence attached to a decision claim or alternative.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DecisionEvidence {
+    /// Stable evidence identity or source reference.
+    pub id: String,
+    /// Bounded evidence statement.
+    pub statement: String,
+    /// Provenance state from the semantic compiler.
+    pub provenance: DerivationProvenance,
+}
+
+/// One alternative evaluated by a decision kernel.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DecisionAlternative {
+    /// Stable alternative identity within its decision.
+    pub id: String,
+    /// Human-readable alternative statement.
+    pub statement: String,
+    /// Hard-constraint violations discovered during evaluation.
+    pub hard_constraint_violations: Vec<String>,
+    /// Evidence supporting the alternative.
+    pub evidence: Vec<DecisionEvidence>,
+    /// Explicit consequences of selecting it.
+    pub consequences: Vec<String>,
+    /// Whether this alternative passed the kernel tests.
+    pub kernel_tests_passed: bool,
+}
+
+/// Complete typed M4 decision kernel.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DecisionKernel {
+    /// Stable decision identity.
+    pub id: DecisionId,
+    /// Decision lifecycle state.
+    pub lifecycle: DecisionLifecycle,
+    /// Optional side state.
+    pub side_state: Option<DecisionSideState>,
+    /// Decision question.
+    pub question: String,
+    /// Bounded decision scope.
+    pub scope: String,
+    /// Governing semantic meanings.
+    pub governing_terms: Vec<TermRef>,
+    /// Hard constraints that eliminate alternatives.
+    pub hard_constraints: Vec<String>,
+    /// Soft criteria used only after elimination.
+    pub soft_criteria: Vec<String>,
+    /// Measurement rules for soft criteria.
+    pub measurement_rules: Vec<String>,
+    /// Minimum thresholds for valid comparison.
+    pub minimum_thresholds: Vec<String>,
+    /// Alternatives under evaluation.
+    pub alternatives: Vec<DecisionAlternative>,
+    /// Decision-level evidence.
+    pub evidence: Vec<DecisionEvidence>,
+    /// Explicit assumptions.
+    pub assumptions: Vec<String>,
+    /// Explicit risks.
+    pub risks: Vec<String>,
+    /// Cross-system and domain consequences.
+    pub consequences: Vec<String>,
+    /// Reversibility statement.
+    pub reversibility: String,
+    /// Proof obligations governing selection.
+    pub proof_obligations: Vec<String>,
+    /// Validation tests that run before selection.
+    pub validation_tests: Vec<String>,
+    /// Selected alternative only after compilation.
+    pub selected_alternative: Option<String>,
+    /// Traceable selection rationale.
+    pub selection_rationale: Option<String>,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {

@@ -1,8 +1,8 @@
 //! Deterministic Markdown/TOML source parsing and canonical rendering.
 
 use blueprint_domain::{
-    DecisionPhrase, EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
-    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
+    DecisionKernel, DecisionPhrase, EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode,
+    GraphState, IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
     OutcomeProofContract, ProjectSource, Relationship, SemanticTerm, SourceHash, SourceRef, TermId,
     TermRef, TermStatus, TermVersion,
 };
@@ -592,6 +592,40 @@ pub fn read_outcome_proof_contract(
     })
 }
 
+/// Writes one typed M4 decision kernel to its validated Git-backed path.
+pub fn write_decision_kernel(
+    root: &Path,
+    kernel: &DecisionKernel,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/decisions");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!("{}.json", kernel.id.as_str()));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Loads one typed M4 decision kernel from its validated Git-backed path.
+pub fn read_decision_kernel(
+    root: &Path,
+    id: &blueprint_domain::DecisionId,
+) -> Result<DecisionKernel, SourceError> {
+    let path = root
+        .join(".blueprint/decisions")
+        .join(format!("{}.json", id));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "decision JSON",
+        message: error.to_string(),
+    })
+}
+
 fn goal_path(root: &Path, goal: &GoalSource) -> PathBuf {
     root.join(".blueprint/goals")
         .join(format!("{}-v{}.md", goal.id.as_str(), goal.version.get()))
@@ -894,9 +928,9 @@ const fn invalidation_direction(value: InvalidationDirection) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_goal, parse_graph_edge, parse_graph_node, parse_term, read_outcome_proof_contract,
-        render_goal, render_graph_edge, render_graph_node, render_term,
-        write_outcome_proof_contract,
+        parse_goal, parse_graph_edge, parse_graph_node, parse_term, read_decision_kernel,
+        read_outcome_proof_contract, render_goal, render_graph_edge, render_graph_node,
+        render_term, write_decision_kernel, write_outcome_proof_contract,
     };
     use blueprint_domain::{NodeId, NodeRef, OutcomeProofContract, SourceRef, TermVersion};
 
@@ -1024,6 +1058,18 @@ The evaluation explicitly tests the requirement.
             contract,
             read_outcome_proof_contract(root.path(), &contract.goal)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn decision_kernel_round_trips_through_git_backed_decision_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let kernel = blueprint_engine::compile_chair_rental_decision()?;
+        let bytes = serde_json::to_vec(&kernel)?;
+        let path = write_decision_kernel(root.path(), &kernel, &bytes)?;
+        assert!(path.ends_with("blueprint.decision.chair-rental-evidence.json"));
+        assert_eq!(kernel, read_decision_kernel(root.path(), &kernel.id)?);
         Ok(())
     }
 }
