@@ -274,7 +274,7 @@ Before implementing M7:
 8. preserve M0–M6 reproduction;
 9. stop if M7 requires changing a sealed invariant.
 
-The first M8 implementation action is the smallest action that adds a persistent loop decision and explicit stop-condition contract without autonomous continuation or later-milestone workbench features.
+The first M9 implementation action is the smallest frozen-corpus and differential-compilation contract without self-promotion or protected-subsystem changes.
 
 ## Native `/goal` and Blueprint `$goal`
 

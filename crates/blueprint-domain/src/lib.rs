@@ -1199,6 +1199,56 @@ pub enum LoopDecision {
     Stop { reason: LoopStopReason },
 }
 
+/// One immutable historical artifact in the self-hosting corpus.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CorpusEntry {
+    /// Stable artifact identity.
+    pub artifact: NodeRef,
+    /// Git-backed source path or release reference.
+    pub source: String,
+    /// Expected lowercase SHA-256 digest.
+    pub sha256: String,
+}
+
+/// Frozen historical corpus used for differential self-hosting validation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FrozenCorpusManifest {
+    /// Manifest schema version.
+    pub schema_version: u32,
+    /// Trusted compiler release that owns the corpus.
+    pub trusted_compiler: String,
+    /// Semantic, graph, decision, packet, and validator artifacts.
+    pub entries: Vec<CorpusEntry>,
+    /// Lowercase SHA-256 of canonical entries excluding this field.
+    pub manifest_hash: String,
+}
+
+/// Classified difference between trusted and candidate compiler output.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DifferentialDifference {
+    /// Artifact being compared.
+    pub artifact: NodeRef,
+    /// Trusted digest.
+    pub trusted_sha256: String,
+    /// Candidate digest.
+    pub candidate_sha256: String,
+    /// Human-reviewable classification.
+    pub classification: String,
+}
+
+/// Deterministic differential compilation report.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DifferentialReport {
+    /// Trusted compiler release.
+    pub trusted_compiler: String,
+    /// Candidate compiler release or commit.
+    pub candidate_compiler: String,
+    /// All classified output differences.
+    pub differences: Vec<DifferentialDifference>,
+    /// Whether the candidate may proceed to human review.
+    pub eligible_for_review: bool,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {

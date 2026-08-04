@@ -4,12 +4,13 @@ use blueprint_domain::{
     ActionPacket, BlockingQuestion, BuildLoopState, BuildObjective, CandidateDisposition,
     CandidateResolution, DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel,
     DecisionLifecycle, DerivationConfidence, DerivationProvenance, DerivedGoalRecord,
-    GoalCompilation, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
-    GraphState, HoleReason, LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus,
-    OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
-    OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase,
-    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
-    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
+    DifferentialDifference, DifferentialReport, FrozenCorpusManifest, GoalCompilation, GoalId,
+    GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
+    LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
+    OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
+    PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SemanticCandidate,
+    SemanticClosure, SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm,
+    TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -664,6 +665,169 @@ pub fn select_ready_objective(state: &BuildLoopState) -> Result<LoopDecision, En
             objective: objective.objective.clone(),
         },
     ))
+}
+
+/// Compares candidate bytes against a frozen corpus without allowing the
+/// candidate to rewrite expected hashes.
+pub fn compare_frozen_corpus(
+    manifest: &FrozenCorpusManifest,
+    candidate_compiler: &str,
+    candidate_entries: &[(NodeRef, Vec<u8>)],
+) -> DifferentialReport {
+    let mut differences = Vec::new();
+    let expected = manifest
+        .entries
+        .iter()
+        .map(|entry| entry.artifact.clone())
+        .collect::<BTreeSet<_>>();
+    for entry in &manifest.entries {
+        let candidate = candidate_entries
+            .iter()
+            .find(|(artifact, _)| artifact == &entry.artifact);
+        let Some((_, bytes)) = candidate else {
+            differences.push(DifferentialDifference {
+                artifact: entry.artifact.clone(),
+                trusted_sha256: entry.sha256.clone(),
+                candidate_sha256: String::new(),
+                classification: "missing_candidate_artifact".to_owned(),
+            });
+            continue;
+        };
+        let candidate_sha256 = lowercase_hex(&Sha256::digest(bytes));
+        if candidate_sha256 != entry.sha256 {
+            differences.push(DifferentialDifference {
+                artifact: entry.artifact.clone(),
+                trusted_sha256: entry.sha256.clone(),
+                candidate_sha256,
+                classification: "output_difference_requires_review".to_owned(),
+            });
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (artifact, _) in candidate_entries {
+        let classification = if !expected.contains(artifact) {
+            Some("unexpected_candidate_artifact")
+        } else if !seen.insert(artifact.clone()) {
+            Some("duplicate_candidate_artifact")
+        } else {
+            None
+        };
+        if let Some(classification) = classification {
+            differences.push(DifferentialDifference {
+                artifact: artifact.clone(),
+                trusted_sha256: String::new(),
+                candidate_sha256: String::new(),
+                classification: classification.to_owned(),
+            });
+        }
+    }
+    differences.sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    DifferentialReport {
+        trusted_compiler: manifest.trusted_compiler.clone(),
+        candidate_compiler: candidate_compiler.to_owned(),
+        eligible_for_review: differences.is_empty(),
+        differences,
+    }
+}
+
+/// Typed validation failures for a frozen historical corpus manifest.
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum CorpusValidationError {
+    /// The manifest schema is not the supported version.
+    #[error("unsupported frozen corpus schema version `{0}`")]
+    SchemaVersion(u32),
+    /// A required manifest identity is empty.
+    #[error("frozen corpus field `{0}` must not be empty")]
+    EmptyField(&'static str),
+    /// An artifact occurs more than once in the corpus.
+    #[error("frozen corpus contains duplicate artifact `{0}`")]
+    DuplicateArtifact(NodeRef),
+    /// An artifact digest is not a lowercase SHA-256 value.
+    #[error("frozen corpus artifact `{artifact}` has invalid SHA-256 `{sha256}`")]
+    InvalidDigest { artifact: NodeRef, sha256: String },
+    /// The manifest digest does not bind the canonical entry payload.
+    #[error("frozen corpus manifest hash does not match canonical entries")]
+    ManifestHashMismatch,
+}
+
+/// Builds a deterministic frozen corpus manifest from trusted artifact bytes.
+/// The caller supplies the trusted release identity and Git-backed source path
+/// for each artifact; candidate output cannot rewrite these expectations.
+pub fn build_frozen_corpus_manifest(
+    trusted_compiler: &str,
+    entries: &[(NodeRef, String, Vec<u8>)],
+) -> Result<FrozenCorpusManifest, CorpusValidationError> {
+    let mut manifest = FrozenCorpusManifest {
+        schema_version: 1,
+        trusted_compiler: trusted_compiler.to_owned(),
+        entries: entries
+            .iter()
+            .map(|(artifact, source, bytes)| blueprint_domain::CorpusEntry {
+                artifact: artifact.clone(),
+                source: source.clone(),
+                sha256: lowercase_hex(&Sha256::digest(bytes)),
+            })
+            .collect(),
+        manifest_hash: String::new(),
+    };
+    manifest
+        .entries
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let bytes =
+        serde_json::to_vec(&manifest).map_err(|_| CorpusValidationError::ManifestHashMismatch)?;
+    manifest.manifest_hash = lowercase_hex(&Sha256::digest(bytes));
+    validate_frozen_corpus_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+/// Validates corpus identity, uniqueness, digest shape, and manifest binding.
+pub fn validate_frozen_corpus_manifest(
+    manifest: &FrozenCorpusManifest,
+) -> Result<(), CorpusValidationError> {
+    if manifest.schema_version != 1 {
+        return Err(CorpusValidationError::SchemaVersion(
+            manifest.schema_version,
+        ));
+    }
+    if manifest.trusted_compiler.trim().is_empty() {
+        return Err(CorpusValidationError::EmptyField("trusted_compiler"));
+    }
+    if manifest.entries.is_empty() {
+        return Err(CorpusValidationError::EmptyField("entries"));
+    }
+    let mut artifacts = BTreeSet::new();
+    for entry in &manifest.entries {
+        if !artifacts.insert(entry.artifact.clone()) {
+            return Err(CorpusValidationError::DuplicateArtifact(
+                entry.artifact.clone(),
+            ));
+        }
+        if entry.source.trim().is_empty() {
+            return Err(CorpusValidationError::EmptyField("source"));
+        }
+        if entry.sha256.len() != 64
+            || !entry
+                .sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(CorpusValidationError::InvalidDigest {
+                artifact: entry.artifact.clone(),
+                sha256: entry.sha256.clone(),
+            });
+        }
+    }
+    let mut canonical = manifest.clone();
+    canonical.manifest_hash.clear();
+    canonical
+        .entries
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let bytes =
+        serde_json::to_vec(&canonical).map_err(|_| CorpusValidationError::ManifestHashMismatch)?;
+    if lowercase_hex(&Sha256::digest(bytes)) != manifest.manifest_hash {
+        return Err(CorpusValidationError::ManifestHashMismatch);
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1822,23 +1986,25 @@ mod tests {
     use super::{
         ActionPacketInput, CompilationState, CompilerContext, CompilerPass, CompilerPipeline,
         EngineError, PassError, PassOutput, affected_architecture_nodes, answer_goal_question,
-        canonical_action_packet_bytes, canonical_artifact_bytes, canonical_decision_kernel_bytes,
-        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
-        canonical_outcome_proof_bytes, compile_action_packet, compile_chair_rental_decision,
-        compile_goal_proposal, compile_graph, compile_outcome_proof_contract, compile_project,
-        dependency_cone, dependent_goals_for_obligation, invalidate_transitively,
-        select_ready_objective, tests_for, unaffected_by, validate_build_objective,
-        validate_compilation_targets, validate_decision_kernel,
+        build_frozen_corpus_manifest, canonical_action_packet_bytes, canonical_artifact_bytes,
+        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
+        canonical_graph_artifact_bytes, canonical_outcome_proof_bytes, compare_frozen_corpus,
+        compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
+        compile_outcome_proof_contract, compile_project, dependency_cone,
+        dependent_goals_for_obligation, invalidate_transitively, select_ready_objective, tests_for,
+        unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel, validate_frozen_corpus_manifest,
     };
     use blueprint_domain::{
-        ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, DecisionLifecycle,
-        DecisionPhrase, EdgeId, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness,
-        GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, InvalidationDirection,
-        LoopDecision, LoopStopReason, NodeId, NodeKind, NodeStatus, ObjectiveStatus, PassId,
-        ProjectSource, Relationship, Reversibility, SemanticCandidate, SemanticClosureClaim,
-        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
-        TermVersion,
+        ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
+        DecisionLifecycle, DecisionPhrase, EdgeId, FrozenCorpusManifest, GoalId,
+        GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
+        GraphNode, GraphState, InvalidationDirection, LoopDecision, LoopStopReason, NodeId,
+        NodeKind, NodeStatus, ObjectiveStatus, PassId, ProjectSource, Relationship, Reversibility,
+        SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash,
+        SourceRef, TermId, TermRef, TermStatus, TermVersion,
     };
+    use sha2::Digest;
     use std::collections::BTreeSet;
 
     fn source(unresolved: bool) -> Result<ProjectSource, Box<dyn std::error::Error>> {
@@ -2669,6 +2835,118 @@ mod tests {
                 reason: LoopStopReason::NoReadyObjective
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn differential_corpus_accepts_identical_bytes_and_classifies_differences()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let artifact = blueprint_domain::NodeRef {
+            id: NodeId::new("blueprint.artifact.demo")?,
+            version: TermVersion::new(1)?,
+        };
+        let bytes = b"stable".to_vec();
+        let digest = super::lowercase_hex(&sha2::Sha256::digest(&bytes));
+        let manifest = FrozenCorpusManifest {
+            schema_version: 1,
+            trusted_compiler: "m8".to_owned(),
+            entries: vec![CorpusEntry {
+                artifact: artifact.clone(),
+                source: "corpus/demo.json".to_owned(),
+                sha256: digest,
+            }],
+            manifest_hash: "a".repeat(64),
+        };
+        let same = compare_frozen_corpus(
+            &manifest,
+            "candidate-same",
+            &[(artifact.clone(), bytes.clone())],
+        );
+        assert!(same.eligible_for_review);
+        let changed = compare_frozen_corpus(
+            &manifest,
+            "candidate-changed",
+            &[(artifact, b"changed".to_vec())],
+        );
+        assert!(!changed.eligible_for_review);
+        assert_eq!(
+            changed.differences[0].classification,
+            "output_difference_requires_review"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_corpus_validation_binds_manifest_and_rejects_extra_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let artifact = blueprint_domain::NodeRef {
+            id: NodeId::new("blueprint.artifact.bound")?,
+            version: TermVersion::new(1)?,
+        };
+        let mut manifest = FrozenCorpusManifest {
+            schema_version: 1,
+            trusted_compiler: "m8".to_owned(),
+            entries: vec![CorpusEntry {
+                artifact: artifact.clone(),
+                source: "corpus/bound.json".to_owned(),
+                sha256: "a".repeat(64),
+            }],
+            manifest_hash: String::new(),
+        };
+        let mut payload = manifest.clone();
+        payload
+            .entries
+            .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+        manifest.manifest_hash =
+            super::lowercase_hex(&sha2::Sha256::digest(serde_json::to_vec(&payload)?));
+        validate_frozen_corpus_manifest(&manifest)?;
+        let extra = blueprint_domain::NodeRef {
+            id: NodeId::new("blueprint.artifact.extra")?,
+            version: TermVersion::new(1)?,
+        };
+        let report = compare_frozen_corpus(
+            &manifest,
+            "candidate-extra",
+            &[(artifact, vec![0]), (extra, vec![1])],
+        );
+        assert!(!report.eligible_for_review);
+        assert_eq!(
+            report.differences[0].classification,
+            "output_difference_requires_review"
+        );
+        assert_eq!(
+            report.differences[1].classification,
+            "unexpected_candidate_artifact"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_corpus_builder_is_order_independent_and_self_validating()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = blueprint_domain::NodeRef {
+            id: NodeId::new("blueprint.artifact.first")?,
+            version: TermVersion::new(1)?,
+        };
+        let second = blueprint_domain::NodeRef {
+            id: NodeId::new("blueprint.artifact.second")?,
+            version: TermVersion::new(1)?,
+        };
+        let left = build_frozen_corpus_manifest(
+            "blueprint-m8-v0.9.0",
+            &[
+                (second.clone(), "second.json".to_owned(), b"2".to_vec()),
+                (first.clone(), "first.json".to_owned(), b"1".to_vec()),
+            ],
+        )?;
+        let right = build_frozen_corpus_manifest(
+            "blueprint-m8-v0.9.0",
+            &[
+                (first, "first.json".to_owned(), b"1".to_vec()),
+                (second, "second.json".to_owned(), b"2".to_vec()),
+            ],
+        )?;
+        assert_eq!(left, right);
         Ok(())
     }
 }

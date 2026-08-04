@@ -3,11 +3,11 @@
 use blueprint_domain::{
     ActionPacket, ArchitectureKind, ArchitectureNode, ArchitectureRelationship,
     ArchitectureSnapshot, BuildLoopState, BuildObjective, DecisionKernel, DecisionPhrase,
-    DerivationProvenance, EdgeId, ExecutionRecord, GoalId, GoalSource, GoalStatus, GraphEdge,
-    GraphNode, GraphState, IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef,
-    NodeStatus, OutcomeProofContract, ProjectSource, Relationship, RepositoryChangeCone,
-    RepositoryFact, RepositoryFactKind, RepositoryIndex, SemanticTerm, SourceHash, SourceRef,
-    TermId, TermRef, TermStatus, TermVersion,
+    DerivationProvenance, DifferentialReport, EdgeId, ExecutionRecord, FrozenCorpusManifest,
+    GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IdentifierError,
+    InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
+    ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
+    RepositoryIndex, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1007,6 +1007,103 @@ pub fn canonical_build_loop_state_bytes(state: &BuildLoopState) -> Result<Vec<u8
     Ok(bytes)
 }
 
+/// Writes the Git-authoritative frozen corpus manifest used for differential compilation.
+pub fn write_frozen_corpus_manifest(root: &Path, bytes: &[u8]) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/corpus");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join("manifest-v1.json");
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads the Git-authoritative frozen corpus manifest.
+pub fn read_frozen_corpus_manifest(root: &Path) -> Result<FrozenCorpusManifest, SourceError> {
+    let path = root.join(".blueprint/corpus/manifest-v1.json");
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "frozen corpus JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes the frozen corpus manifest with canonical artifact ordering.
+pub fn canonical_frozen_corpus_manifest_bytes(
+    manifest: &FrozenCorpusManifest,
+) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = manifest.clone();
+    canonical
+        .entries
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "frozen corpus JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Writes an immutable differential report to the Git-backed evidence projection.
+pub fn write_differential_report(
+    root: &Path,
+    report: &DifferentialReport,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/differential");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join(format!("{}.json", slug(&report.candidate_compiler)));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads a differential report by candidate compiler identity.
+pub fn read_differential_report(
+    root: &Path,
+    candidate_compiler: &str,
+) -> Result<DifferentialReport, SourceError> {
+    let path = root
+        .join(".blueprint/differential")
+        .join(format!("{}.json", slug(candidate_compiler)));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "differential report JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes a differential report with deterministic difference ordering.
+pub fn canonical_differential_report_bytes(
+    report: &DifferentialReport,
+) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = report.clone();
+    canonical
+        .differences
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "differential report JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 /// Extracts the deterministic, file-authoritative index of a Rust repository.
 pub fn load_repository_index(root: &Path, commit: &str) -> Result<RepositoryIndex, SourceError> {
     let commit = commit.trim();
@@ -1864,19 +1961,23 @@ mod tests {
     use super::{
         architecture_snapshot, canonical_action_packet_bytes,
         canonical_architecture_snapshot_bytes, canonical_build_loop_state_bytes,
-        canonical_build_objective_bytes, canonical_execution_record_bytes,
+        canonical_build_objective_bytes, canonical_differential_report_bytes,
+        canonical_execution_record_bytes, canonical_frozen_corpus_manifest_bytes,
         canonical_repository_index_bytes, load_repository_index, parse_goal, parse_graph_edge,
         parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
-        read_build_loop_state, read_build_objective, read_decision_kernel, read_execution_record,
+        read_build_loop_state, read_build_objective, read_decision_kernel,
+        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
         read_outcome_proof_contract, read_repository_index, render_goal, render_graph_edge,
         render_graph_node, render_term, repository_change_cone, run_bounded_command,
         write_action_packet, write_architecture_snapshot, write_build_loop_state,
-        write_build_objective, write_decision_kernel, write_execution_record,
-        write_outcome_proof_contract, write_repository_index,
+        write_build_objective, write_decision_kernel, write_differential_report,
+        write_execution_record, write_frozen_corpus_manifest, write_outcome_proof_contract,
+        write_repository_index,
     };
     use blueprint_domain::{
-        ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, ExecutionRecord,
-        ExecutionStatus, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
+        ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
+        DifferentialDifference, DifferentialReport, ExecutionRecord, ExecutionStatus,
+        FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
         RepositoryFactKind, Reversibility, SourceRef, TermId, TermRef, TermVersion,
         ValidationResult,
     };
@@ -2223,6 +2324,69 @@ The evaluation explicitly tests the requirement.
         let bytes = canonical_build_loop_state_bytes(&state)?;
         write_build_loop_state(root.path(), &bytes)?;
         assert_eq!(read_build_loop_state(root.path())?, state);
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_corpus_manifest_round_trips_as_canonical_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let artifact = NodeRef {
+            id: NodeId::new("blueprint.goal.demo")?,
+            version: TermVersion::new(1)?,
+        };
+        let manifest = FrozenCorpusManifest {
+            schema_version: 1,
+            trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+            entries: vec![
+                CorpusEntry {
+                    artifact: artifact.clone(),
+                    source: "goal-b".to_owned(),
+                    sha256: "b".repeat(64),
+                },
+                CorpusEntry {
+                    artifact,
+                    source: "goal-a".to_owned(),
+                    sha256: "a".repeat(64),
+                },
+            ],
+            manifest_hash: "manifest".to_owned(),
+        };
+        let bytes = canonical_frozen_corpus_manifest_bytes(&manifest)?;
+        write_frozen_corpus_manifest(root.path(), &bytes)?;
+        assert_eq!(
+            read_frozen_corpus_manifest(root.path())?.trusted_compiler,
+            manifest.trusted_compiler
+        );
+        assert!(bytes.ends_with(b"\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn differential_report_round_trips_through_git_backed_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let artifact = NodeRef {
+            id: NodeId::new("blueprint.artifact.report")?,
+            version: TermVersion::new(1)?,
+        };
+        let report = DifferentialReport {
+            trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+            candidate_compiler: "candidate/commit".to_owned(),
+            differences: vec![DifferentialDifference {
+                artifact,
+                trusted_sha256: "a".repeat(64),
+                candidate_sha256: "b".repeat(64),
+                classification: "output_difference_requires_review".to_owned(),
+            }],
+            eligible_for_review: false,
+        };
+        let bytes = canonical_differential_report_bytes(&report)?;
+        write_differential_report(root.path(), &report, &bytes)?;
+        assert_eq!(
+            read_differential_report(root.path(), "candidate/commit")?,
+            report
+        );
         Ok(())
     }
 }
