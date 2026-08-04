@@ -2,8 +2,9 @@
 
 use blueprint_domain::{
     DecisionPhrase, EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
-    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, ProjectSource,
-    Relationship, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
+    OutcomeProofContract, ProjectSource, Relationship, SemanticTerm, SourceHash, SourceRef, TermId,
+    TermRef, TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -551,6 +552,46 @@ pub fn write_goal_compilation(
     Ok(path)
 }
 
+/// Writes one typed M3 outcome-proof contract to its goal-scoped artifact path.
+pub fn write_outcome_proof_contract(
+    root: &Path,
+    contract: &OutcomeProofContract,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/compilations");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!(
+        "{}-v{}-outcome-proof.json",
+        contract.goal.id.as_str(),
+        contract.goal.version.get()
+    ));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Loads one typed M3 outcome-proof contract from its goal-scoped artifact path.
+pub fn read_outcome_proof_contract(
+    root: &Path,
+    goal: &NodeRef,
+) -> Result<OutcomeProofContract, SourceError> {
+    let path = root.join(".blueprint/compilations").join(format!(
+        "{}-v{}-outcome-proof.json",
+        goal.id.as_str(),
+        goal.version.get()
+    ));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "outcome-proof JSON",
+        message: error.to_string(),
+    })
+}
+
 fn goal_path(root: &Path, goal: &GoalSource) -> PathBuf {
     root.join(".blueprint/goals")
         .join(format!("{}-v{}.md", goal.id.as_str(), goal.version.get()))
@@ -853,10 +894,11 @@ const fn invalidation_direction(value: InvalidationDirection) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_goal, parse_graph_edge, parse_graph_node, parse_term, render_goal, render_graph_edge,
-        render_graph_node, render_term,
+        parse_goal, parse_graph_edge, parse_graph_node, parse_term, read_outcome_proof_contract,
+        render_goal, render_graph_edge, render_graph_node, render_term,
+        write_outcome_proof_contract,
     };
-    use blueprint_domain::SourceRef;
+    use blueprint_domain::{NodeId, NodeRef, OutcomeProofContract, SourceRef, TermVersion};
 
     const TERM: &str = r#"+++
 id = "language.semantic-term"
@@ -955,6 +997,33 @@ The evaluation explicitly tests the requirement.
         let edge = parse_graph_edge(GRAPH_EDGE, edge_source.clone())?;
         let rendered_edge = render_graph_edge(&edge);
         assert_eq!(edge, parse_graph_edge(&rendered_edge, edge_source)?);
+        Ok(())
+    }
+
+    #[test]
+    fn outcome_proof_contract_round_trips_through_git_backed_compilation_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let contract = OutcomeProofContract {
+            schema_version: 1,
+            compiler_version: "0.4.0".to_owned(),
+            goal: NodeRef {
+                id: NodeId::new("blueprint.goal.demo")?,
+                version: TermVersion::new(1)?,
+            },
+            governing_terms: Vec::new(),
+            records: Vec::new(),
+            relationships: Vec::new(),
+            unresolved: vec!["candidate remains unresolved".to_owned()],
+            artifact_hash: "a".repeat(64),
+        };
+        let bytes = serde_json::to_vec(&contract)?;
+        let path = write_outcome_proof_contract(root.path(), &contract, &bytes)?;
+        assert!(path.ends_with("blueprint.goal.demo-v1-outcome-proof.json"));
+        assert_eq!(
+            contract,
+            read_outcome_proof_contract(root.path(), &contract.goal)?
+        );
         Ok(())
     }
 }

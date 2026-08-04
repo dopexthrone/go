@@ -3,7 +3,21 @@ name: goal
 description: Run the Blueprint Compiler typed goal-resolution loop through its local MCP lifecycle tools when the user invokes /goal or asks to compile a desired outcome.
 ---
 
-# Blueprint `/goal`
+# Blueprint `$goal` workflow
+
+This skill is distinct from Codex's native `/goal` command.
+
+* Native `/goal` is the session-level Codex north star. It is managed by Codex
+  (`/goal`, `edit`, `pause`, `resume`, `clear`) and is not compiler state.
+* `$goal` invokes this interaction workflow and sends goal state through the
+  project-scoped Blueprint MCP server.
+* `.blueprint/goals/*` and their compilation artifacts are the authoritative,
+  versioned, Git-backed compiler state.
+
+Never scrape hook transcripts or assume a `GoalChanged` hook exists to
+synchronize these layers. For a long horizon, point native `/goal` at the
+document and compile that document with `$goal`; preserve the complete horizon
+but activate only the requested milestone.
 
 Use the configured `blueprint` MCP server. The compiler owns authoritative state and deterministic
 validation; your role is to propose candidate meanings and ask the human only the questions the

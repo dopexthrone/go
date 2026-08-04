@@ -1,11 +1,13 @@
 //! Replaceable compile-time passes and deterministic M0 artifact formation.
 
 use blueprint_domain::{
-    BlockingQuestion, CandidateDisposition, CandidateResolution, DerivedGoalRecord,
-    GoalCompilation, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
-    GraphState, HoleReason, NodeId, NodeRef, NodeStatus, PassId, ProjectSource, QuestionId,
-    Relationship, ResolvedPhrase, SemanticCandidate, SemanticClosure, SemanticClosureClaim,
-    SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
+    BlockingQuestion, CandidateDisposition, CandidateResolution, DerivationConfidence,
+    DerivationProvenance, DerivedGoalRecord, GoalCompilation, GoalId, GoalInteractionArtifact,
+    GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason, NodeId, NodeRef, NodeStatus,
+    OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
+    OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase,
+    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -175,6 +177,9 @@ pub enum EngineError {
         /// Candidate term version.
         version: TermVersion,
     },
+    /// M3 cannot derive an authoritative contract while a blocking hole remains.
+    #[error("goal `{goal}` has unresolved blocking semantic holes")]
+    UnresolvedOutcome { goal: GoalId },
 }
 
 /// Ordered, duplicate-free collection of replaceable compiler passes.
@@ -602,6 +607,28 @@ pub fn dependency_cone(graph: &GraphState, changed: &NodeRef) -> Result<Vec<Node
     Ok(affected.into_iter().collect())
 }
 
+/// Returns only goal nodes in the exact transitive cone of a changed obligation.
+///
+/// This is the M3 invalidation boundary: unrelated goals are not returned, and
+/// the changed obligation itself is not reported as a dependent goal.
+pub fn dependent_goals_for_obligation(
+    graph: &GraphState,
+    changed_obligation: &NodeRef,
+) -> Result<Vec<NodeRef>, EngineError> {
+    let cone = dependency_cone(graph, changed_obligation)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let mut goals = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == blueprint_domain::NodeKind::Goal)
+        .map(blueprint_domain::GraphNode::reference)
+        .filter(|node| cone.contains(node))
+        .collect::<Vec<_>>();
+    goals.sort();
+    Ok(goals)
+}
+
 /// Marks every and only node in the changed root's dependency cone stale.
 pub fn invalidate_transitively(
     graph: &GraphState,
@@ -930,6 +957,311 @@ pub fn canonical_goal_interaction_bytes(
     Ok(bytes)
 }
 
+/// Compiles an accepted M2 goal artifact into the first typed M3 proof contract.
+///
+/// Candidate records remain candidate records; this pass does not promote Codex
+/// proposals to accepted facts. The source goal must have no blocking holes.
+pub fn compile_outcome_proof_contract(
+    artifact: &GoalInteractionArtifact,
+) -> Result<OutcomeProofContract, EngineError> {
+    if artifact.goal_compilation.readiness != GoalReadiness::ImplementationReady
+        || !artifact.goal_compilation.semantic_holes.is_empty()
+    {
+        return Err(EngineError::UnresolvedOutcome {
+            goal: artifact.goal_source.id.clone(),
+        });
+    }
+    if artifact.compiler_version.trim().is_empty() {
+        return Err(EngineError::EmptyCompilerVersion);
+    }
+    let mut records = Vec::new();
+    let governing_terms = artifact.goal_source.governing_terms.clone();
+    records.push(OutcomeProofRecord {
+        node: NodeRef {
+            id: NodeId::new(format!("{}.outcome", artifact.goal_source.id))
+                .map_err(|error| EngineError::Serialization(error.to_string()))?,
+            version: artifact.goal_source.version,
+        },
+        kind: OutcomeProofKind::Outcome,
+        title: artifact.goal_source.title.clone(),
+        statement: artifact.goal_source.outcome.clone(),
+        governing_terms: governing_terms.clone(),
+        provenance: DerivationProvenance::Deterministic,
+        confidence: DerivationConfidence::Deterministic,
+    });
+    for (index, resolved) in artifact
+        .goal_compilation
+        .resolved_phrases
+        .iter()
+        .enumerate()
+    {
+        records.push(OutcomeProofRecord {
+            node: NodeRef {
+                id: NodeId::new(format!(
+                    "{}.accepted-meaning.{}",
+                    artifact.goal_source.id,
+                    index + 1
+                ))
+                .map_err(|error| EngineError::Serialization(error.to_string()))?,
+                version: artifact.goal_source.version,
+            },
+            kind: OutcomeProofKind::DerivationRecord,
+            title: format!("Accepted meaning {}", index + 1),
+            statement: format!(
+                "Phrase `{}` is governed by registered term `{}@{}`.",
+                resolved.phrase, resolved.term.id, resolved.term.version
+            ),
+            governing_terms: vec![resolved.term.clone()],
+            provenance: DerivationProvenance::Accepted,
+            confidence: DerivationConfidence::HumanAttested,
+        });
+    }
+    append_candidate_records(
+        &mut records,
+        &artifact.proof_obligations,
+        OutcomeProofKind::ProofObligation,
+        &governing_terms,
+    );
+    append_candidate_records(
+        &mut records,
+        &artifact.evidence_requirements,
+        OutcomeProofKind::EvidenceRequirement,
+        &governing_terms,
+    );
+    append_candidate_records(
+        &mut records,
+        &artifact.failure_states,
+        OutcomeProofKind::FailureState,
+        &governing_terms,
+    );
+    append_candidate_records(
+        &mut records,
+        &artifact.counterexamples,
+        OutcomeProofKind::Counterexample,
+        &governing_terms,
+    );
+    derive_known_domain_records(
+        &mut records,
+        &artifact.goal_source.outcome,
+        &governing_terms,
+    )?;
+    records.sort_by(|left, right| {
+        (&left.kind, &left.node, &left.statement).cmp(&(&right.kind, &right.node, &right.statement))
+    });
+    let outcome_node = records
+        .iter()
+        .find(|record| record.kind == OutcomeProofKind::Outcome)
+        .map(|record| record.node.clone())
+        .ok_or_else(|| EngineError::Serialization("outcome record missing".to_owned()))?;
+    let mut relationships = Vec::new();
+    for record in &records {
+        if record.node == outcome_node {
+            continue;
+        }
+        let kind = match record.kind {
+            OutcomeProofKind::EvidenceRequirement => OutcomeProofRelationshipKind::Supports,
+            OutcomeProofKind::Counterexample => OutcomeProofRelationshipKind::Falsifies,
+            OutcomeProofKind::DerivationRecord => OutcomeProofRelationshipKind::Derives,
+            _ => OutcomeProofRelationshipKind::Requires,
+        };
+        relationships.push(OutcomeProofRelationship {
+            from: outcome_node.clone(),
+            to: record.node.clone(),
+            kind,
+            provenance: record.provenance,
+        });
+    }
+    relationships.sort_by(|left, right| {
+        (&left.from, &left.to, &left.kind, &left.provenance).cmp(&(
+            &right.from,
+            &right.to,
+            &right.kind,
+            &right.provenance,
+        ))
+    });
+    let mut unresolved = artifact
+        .goal_compilation
+        .semantic_holes
+        .iter()
+        .map(|hole| hole.phrase.clone())
+        .collect::<Vec<_>>();
+    unresolved.extend(unsupported_claims(
+        &artifact.goal_source.outcome,
+        &artifact.proof_obligations,
+        "proof obligation",
+    ));
+    unresolved.extend(unsupported_claims(
+        &artifact.goal_source.outcome,
+        &artifact.evidence_requirements,
+        "evidence requirement",
+    ));
+    if !observable_or_testable(&artifact.goal_source.outcome) {
+        unresolved.push(format!(
+            "outcome is not observably or testably stated: {}",
+            artifact.goal_source.outcome
+        ));
+    }
+    unresolved.sort();
+    unresolved.dedup();
+    let mut contract = OutcomeProofContract {
+        schema_version: 1,
+        compiler_version: artifact.compiler_version.clone(),
+        goal: NodeRef {
+            id: NodeId::new(artifact.goal_source.id.as_str())
+                .map_err(|error| EngineError::Serialization(error.to_string()))?,
+            version: artifact.goal_source.version,
+        },
+        governing_terms,
+        records,
+        relationships,
+        unresolved,
+        artifact_hash: String::new(),
+    };
+    contract.artifact_hash = outcome_proof_hash(&contract)?;
+    Ok(contract)
+}
+
+/// Serializes an M3 contract as canonical JSON with one trailing newline.
+pub fn canonical_outcome_proof_bytes(
+    contract: &OutcomeProofContract,
+) -> Result<Vec<u8>, EngineError> {
+    let mut payload = contract.clone();
+    payload.artifact_hash.clear();
+    let mut bytes = serde_json::to_vec(&payload)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn append_candidate_records(
+    records: &mut Vec<OutcomeProofRecord>,
+    source: &[DerivedGoalRecord],
+    kind: OutcomeProofKind,
+    governing_terms: &[TermRef],
+) {
+    records.extend(source.iter().map(|record| OutcomeProofRecord {
+        node: record.node.clone(),
+        kind,
+        title: record.title.clone(),
+        statement: record.statement.clone(),
+        governing_terms: governing_terms.to_vec(),
+        provenance: DerivationProvenance::CodexProposed,
+        confidence: DerivationConfidence::Candidate,
+    }));
+}
+
+fn unsupported_claims(outcome: &str, records: &[DerivedGoalRecord], label: &str) -> Vec<String> {
+    let outcome_words = meaningful_words(outcome);
+    records
+        .iter()
+        .filter(|record| meaningful_words(&record.statement).is_disjoint(&outcome_words))
+        .map(|record| format!("unsupported {label}: {}", record.statement))
+        .collect()
+}
+
+fn observable_or_testable(outcome: &str) -> bool {
+    let lower = outcome.to_ascii_lowercase();
+    [
+        "can ",
+        "exists",
+        "record",
+        "known",
+        "observ",
+        "test",
+        "trust",
+        "confirmed",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn meaningful_words(value: &str) -> BTreeSet<String> {
+    const STOP_WORDS: &[&str] = &["a", "an", "and", "be", "can", "for", "is", "the", "to"];
+    value
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| word.len() > 2 && !STOP_WORDS.contains(word))
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn derive_known_domain_records(
+    records: &mut Vec<OutcomeProofRecord>,
+    outcome: &str,
+    governing_terms: &[TermRef],
+) -> Result<(), EngineError> {
+    if !outcome
+        .to_ascii_lowercase()
+        .contains("daily chair occupancy")
+    {
+        return Ok(());
+    }
+    let obligations = [
+        (
+            OutcomeProofKind::ProofObligation,
+            "every occupied chair has an identified renter",
+        ),
+        (
+            OutcomeProofKind::ProofObligation,
+            "the chair and date are known",
+        ),
+        (OutcomeProofKind::ProofObligation, "payment state is known"),
+        (OutcomeProofKind::ProofObligation, "attendance is confirmed"),
+        (
+            OutcomeProofKind::Invariant,
+            "cancelled rentals are excluded",
+        ),
+        (
+            OutcomeProofKind::RequiredBehaviour,
+            "disputed evidence remains visible",
+        ),
+        (
+            OutcomeProofKind::Invariant,
+            "duplicate source events cannot duplicate occupancy",
+        ),
+    ];
+    for (index, (kind, statement)) in obligations.into_iter().enumerate() {
+        let id = NodeId::new(format!("blueprint.m3.chair-occupancy.{}", index + 1))
+            .map_err(|error| EngineError::Serialization(error.to_string()))?;
+        records.push(OutcomeProofRecord {
+            node: NodeRef {
+                id,
+                version: TermVersion::new(1)
+                    .map_err(|error| EngineError::Serialization(error.to_string()))?,
+            },
+            kind,
+            title: format!("Chair occupancy obligation {}", index + 1),
+            statement: statement.to_owned(),
+            governing_terms: governing_terms.to_vec(),
+            provenance: DerivationProvenance::Deterministic,
+            confidence: DerivationConfidence::Deterministic,
+        });
+    }
+    let id = NodeId::new("blueprint.m3.chair-occupancy.derivation")
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    records.push(OutcomeProofRecord {
+        node: NodeRef {
+            id,
+            version: TermVersion::new(1)
+                .map_err(|error| EngineError::Serialization(error.to_string()))?,
+        },
+        kind: OutcomeProofKind::DerivationRecord,
+        title: "Chair occupancy derivation rule".to_owned(),
+        statement: "The registered M3 chair-occupancy rule derives the seven required records from the outcome phrase.".to_owned(),
+        governing_terms: governing_terms.to_vec(),
+        provenance: DerivationProvenance::Deterministic,
+        confidence: DerivationConfidence::Deterministic,
+    });
+    Ok(())
+}
+
+fn outcome_proof_hash(contract: &OutcomeProofContract) -> Result<String, EngineError> {
+    let mut payload = contract.clone();
+    payload.artifact_hash.clear();
+    let bytes = serde_json::to_vec(&payload)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    Ok(lowercase_hex(&Sha256::digest(bytes)))
+}
+
 fn goal_interaction_hash(artifact: &GoalInteractionArtifact) -> Result<String, EngineError> {
     let payload = GoalInteractionPayload {
         schema_version: artifact.schema_version,
@@ -1091,16 +1423,18 @@ mod tests {
     use super::{
         CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
         PassOutput, answer_goal_question, canonical_artifact_bytes,
-        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes, compile_goal_proposal,
-        compile_graph, compile_project, dependency_cone, invalidate_transitively, tests_for,
-        unaffected_by, validate_compilation_targets,
+        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
+        canonical_outcome_proof_bytes, compile_goal_proposal, compile_graph,
+        compile_outcome_proof_contract, compile_project, dependency_cone,
+        dependent_goals_for_obligation, invalidate_transitively, tests_for, unaffected_by,
+        validate_compilation_targets,
     };
     use blueprint_domain::{
-        CandidateDisposition, DecisionPhrase, EdgeId, GoalId, GoalProposal, GoalReadiness,
-        GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId,
-        NodeKind, NodeStatus, PassId, ProjectSource, Relationship, SemanticCandidate,
-        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
-        TermRef, TermStatus, TermVersion,
+        CandidateDisposition, DecisionPhrase, EdgeId, GoalId, GoalInteractionArtifact,
+        GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
+        InvalidationDirection, NodeId, NodeKind, NodeStatus, PassId, ProjectSource, Relationship,
+        SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash,
+        SourceRef, TermId, TermRef, TermStatus, TermVersion,
     };
     use std::collections::BTreeSet;
 
@@ -1136,6 +1470,135 @@ mod tests {
                 }],
             }],
         })
+    }
+
+    fn accepted_goal_artifact() -> Result<GoalInteractionArtifact, Box<dyn std::error::Error>> {
+        let term = TermRef {
+            id: TermId::new("language.semantic-term")?,
+            version: TermVersion::new(1)?,
+        };
+        Ok(compile_goal_proposal(
+            source(false)?,
+            GoalProposal {
+                id: GoalId::new("blueprint.goal.m3-contract")?,
+                version: TermVersion::new(1)?,
+                title: "M3 contract".to_owned(),
+                outcome: "A deterministic proof account exists.".to_owned(),
+                candidates: vec![SemanticCandidate {
+                    phrase: "trusted result".to_owned(),
+                    blocking: true,
+                    term: Some(term),
+                }],
+                proof_obligations: vec!["The account is reproducible.".to_owned()],
+                evidence_requirements: vec!["Canonical bytes exist.".to_owned()],
+                failure_states: vec!["A stale account is accepted.".to_owned()],
+                counterexamples: vec!["The same event is counted twice.".to_owned()],
+                assumptions: Vec::new(),
+            },
+            "0.4.0",
+        )?)
+    }
+
+    #[test]
+    fn m3_contract_preserves_candidate_provenance_and_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = compile_outcome_proof_contract(&accepted_goal_artifact()?)?;
+        let second = compile_outcome_proof_contract(&accepted_goal_artifact()?)?;
+        assert_eq!(first.artifact_hash, second.artifact_hash);
+        assert_eq!(
+            canonical_outcome_proof_bytes(&first)?,
+            canonical_outcome_proof_bytes(&second)?
+        );
+        assert!(first.records.iter().any(|record| {
+            record.kind == blueprint_domain::OutcomeProofKind::ProofObligation
+                && record.provenance == blueprint_domain::DerivationProvenance::CodexProposed
+        }));
+        assert!(first.records.iter().any(|record| {
+            record.kind == blueprint_domain::OutcomeProofKind::Outcome
+                && record.provenance == blueprint_domain::DerivationProvenance::Deterministic
+        }));
+        assert!(first.records.iter().any(|record| {
+            record.kind == blueprint_domain::OutcomeProofKind::DerivationRecord
+                && record.provenance == blueprint_domain::DerivationProvenance::Accepted
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn m3_contract_rejects_unresolved_goal() -> Result<(), Box<dyn std::error::Error>> {
+        let artifact = compile_goal_proposal(
+            source(true)?,
+            GoalProposal {
+                id: GoalId::new("blueprint.goal.m3-blocked")?,
+                version: TermVersion::new(1)?,
+                title: "Blocked".to_owned(),
+                outcome: "A result exists.".to_owned(),
+                candidates: vec![SemanticCandidate {
+                    phrase: "unknown meaning".to_owned(),
+                    blocking: true,
+                    term: None,
+                }],
+                proof_obligations: Vec::new(),
+                evidence_requirements: Vec::new(),
+                failure_states: Vec::new(),
+                counterexamples: Vec::new(),
+                assumptions: Vec::new(),
+            },
+            "0.4.0",
+        )?;
+        assert!(matches!(
+            compile_outcome_proof_contract(&artifact),
+            Err(EngineError::UnresolvedOutcome { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn m3_chair_occupancy_derivation_persists_required_records()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let term = TermRef {
+            id: TermId::new("language.semantic-term")?,
+            version: TermVersion::new(1)?,
+        };
+        let artifact = compile_goal_proposal(
+            source(false)?,
+            GoalProposal {
+                id: GoalId::new("blueprint.goal.chair-occupancy")?,
+                version: TermVersion::new(1)?,
+                title: "Chair occupancy".to_owned(),
+                outcome: "A remote studio owner can trust daily chair occupancy.".to_owned(),
+                candidates: vec![SemanticCandidate {
+                    phrase: "daily chair occupancy".to_owned(),
+                    blocking: true,
+                    term: Some(term),
+                }],
+                proof_obligations: Vec::new(),
+                evidence_requirements: Vec::new(),
+                failure_states: Vec::new(),
+                counterexamples: Vec::new(),
+                assumptions: Vec::new(),
+            },
+            "0.4.0",
+        )?;
+        let contract = compile_outcome_proof_contract(&artifact)?;
+        let statements = contract
+            .records
+            .iter()
+            .map(|record| record.statement.as_str())
+            .collect::<BTreeSet<_>>();
+        assert!(statements.contains("every occupied chair has an identified renter"));
+        assert!(statements.contains("duplicate source events cannot duplicate occupancy"));
+        assert_eq!(
+            contract
+                .records
+                .iter()
+                .filter(|record| record.provenance
+                    == blueprint_domain::DerivationProvenance::Deterministic)
+                .count(),
+            9
+        );
+        assert_eq!(contract.relationships.len(), contract.records.len() - 1);
+        Ok(())
     }
 
     #[test]
@@ -1524,6 +1987,17 @@ mod tests {
         let unaffected = unaffected_by(&graph, &changed)?;
         assert_eq!(unaffected.len(), 2);
         assert!(unaffected.iter().all(|reference| !cone.contains(reference)));
+        Ok(())
+    }
+
+    #[test]
+    fn dependent_goal_query_returns_only_affected_goals() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let graph = graph()?;
+        let changed = graph.nodes[0].reference();
+        let goals = dependent_goals_for_obligation(&graph, &changed)?;
+        assert_eq!(goals.len(), 1);
+        assert_eq!(goals[0].id.as_str(), "blueprint.goal.affected");
         Ok(())
     }
 

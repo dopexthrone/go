@@ -540,6 +540,129 @@ pub struct DerivedGoalRecord {
     pub statement: String,
 }
 
+/// Provenance state for an M3 derivation or relationship.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivationProvenance {
+    /// Produced by a deterministic compiler rule.
+    Deterministic,
+    /// Supplied directly by a human.
+    HumanSupplied,
+    /// Proposed by Codex and not yet accepted.
+    CodexProposed,
+    /// Accepted after validation.
+    Accepted,
+    /// Rejected after validation.
+    Rejected,
+    /// Meaning or evidence remains unresolved.
+    Unresolved,
+}
+
+/// Qualitative confidence class for a derivation; this is not a probability.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DerivationConfidence {
+    /// Rule output whose inputs and ordering are deterministic.
+    Deterministic,
+    /// Evidence supplied by an identified human authority.
+    HumanAttested,
+    /// Candidate reasoning requiring validation.
+    Candidate,
+    /// Insufficient evidence to classify the derivation.
+    Unresolved,
+}
+
+/// Closed M3 record categories.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeProofKind {
+    /// Source desired outcome.
+    Outcome,
+    /// Evidence needed to observe the outcome.
+    EvidenceRequirement,
+    /// Condition that must hold for the outcome to be trusted.
+    ProofObligation,
+    /// Property valid state must preserve.
+    Invariant,
+    /// Explicit way the outcome can fail.
+    FailureState,
+    /// Scenario capable of falsifying the outcome.
+    Counterexample,
+    /// Behaviour required to satisfy the obligation.
+    RequiredBehaviour,
+    /// Provenance record for a derivation.
+    DerivationRecord,
+}
+
+/// One typed M3 record connecting an outcome to a reviewable claim.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OutcomeProofRecord {
+    /// Stable graph-shaped record identity.
+    pub node: NodeRef,
+    /// Closed record category.
+    pub kind: OutcomeProofKind,
+    /// Human-readable title.
+    pub title: String,
+    /// Bounded claim represented by the record.
+    pub statement: String,
+    /// Governing semantic terms for the claim.
+    pub governing_terms: Vec<TermRef>,
+    /// Origin and validation state of the claim.
+    pub provenance: DerivationProvenance,
+    /// Non-numeric confidence class.
+    pub confidence: DerivationConfidence,
+}
+
+/// Typed relationship between M3 records.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeProofRelationshipKind {
+    /// An outcome requires a proof-bearing record.
+    Requires,
+    /// Evidence supports a proof-bearing record.
+    Supports,
+    /// An invariant constrains valid state.
+    Constrains,
+    /// A counterexample falsifies a claim.
+    Falsifies,
+    /// A derivation record explains a generated record.
+    Derives,
+}
+
+/// Provenance-bearing edge in an M3 typed evidence account.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OutcomeProofRelationship {
+    /// Stable source record identity.
+    pub from: NodeRef,
+    /// Stable target record identity.
+    pub to: NodeRef,
+    /// Closed relationship kind.
+    pub kind: OutcomeProofRelationshipKind,
+    /// Why this edge exists.
+    pub provenance: DerivationProvenance,
+}
+
+/// Deterministic M3 contract for an outcome and its proof-bearing records.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OutcomeProofContract {
+    /// Contract schema version.
+    pub schema_version: u32,
+    /// Compiler version included in the contract identity.
+    pub compiler_version: String,
+    /// Source goal identity and version.
+    pub goal: NodeRef,
+    /// Governing terms for the source outcome.
+    pub governing_terms: Vec<TermRef>,
+    /// Typed outcome and proof records in canonical order.
+    pub records: Vec<OutcomeProofRecord>,
+    /// Provenance-bearing relationships between records.
+    pub relationships: Vec<OutcomeProofRelationship>,
+    /// Explicit unresolved semantic or evidence claims.
+    pub unresolved: Vec<String>,
+    /// Lowercase SHA-256 of canonical payload excluding this field.
+    pub artifact_hash: String,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {

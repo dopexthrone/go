@@ -17,6 +17,8 @@ use thiserror::Error;
 
 const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Frozen M2 compiler identity used by the historical goal lifecycle.
+const M2_COMPILER_VERSION: &str = "0.3.0";
 
 /// Errors at the local MCP process boundary.
 #[derive(Debug, Error)]
@@ -248,7 +250,7 @@ fn create_goal(root: &Path, arguments: Value) -> Result<Value, ToolError> {
         .map_err(|error| ToolError::InvalidArguments(error.to_string()))?;
     let proposal = proposal_from_input(input)?;
     let project = load_project(root)?;
-    let artifact = compile_goal_proposal(project, proposal, SERVER_VERSION)?;
+    let artifact = compile_goal_proposal(project, proposal, M2_COMPILER_VERSION)?;
     let goal_path = write_goal(root, &artifact.goal_source)?;
     let compilation_bytes = canonical_goal_interaction_bytes(&artifact)?;
     let compilation_path = write_goal_compilation(root, &artifact.goal_source, &compilation_bytes)?;
@@ -279,7 +281,8 @@ fn compile_goal(root: &Path, arguments: Value) -> Result<Value, ToolError> {
     let goal = project.goals[index].clone();
     let mut remaining = project;
     remaining.goals.remove(index);
-    let artifact = compile_goal_proposal(remaining, proposal_from_goal(&goal), SERVER_VERSION)?;
+    let artifact =
+        compile_goal_proposal(remaining, proposal_from_goal(&goal), M2_COMPILER_VERSION)?;
     Ok(json!({"artifact": artifact}))
 }
 
@@ -314,7 +317,7 @@ fn answer_question(root: &Path, arguments: Value) -> Result<Value, ToolError> {
             id: term_id,
             version: term_version,
         },
-        SERVER_VERSION,
+        M2_COMPILER_VERSION,
     )?;
     let goal_path = replace_goal(root, &artifact.goal_source)?;
     let bytes = canonical_goal_interaction_bytes(&artifact)?;
@@ -329,7 +332,7 @@ fn answer_question(root: &Path, arguments: Value) -> Result<Value, ToolError> {
 fn status(root: &Path) -> Result<Value, ToolError> {
     let project = load_project(root)?;
     Ok(json!({
-        "compiler_version": SERVER_VERSION,
+        "compiler_version": M2_COMPILER_VERSION,
         "term_count": project.terms.len(),
         "goal_count": project.goals.len(),
         "goals": project.goals.iter().map(|goal| json!({"id":goal.id,"version":goal.version})).collect::<Vec<_>>(),
