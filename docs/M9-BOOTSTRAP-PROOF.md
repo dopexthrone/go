@@ -70,6 +70,11 @@ mutates each category independently and verifies that exactly that artifact is
 classified as `output_difference_requires_review` while the report becomes
 ineligible.
 
+The test `frozen_expected_artifacts_match_historical_hashes` also freezes
+canonical SHA-256 values for source, semantic, graph, invalidation, decision,
+action-packet, and validator records. These expected hashes are checked
+directly; they are not regenerated from the candidate during comparison.
+
 ## Promotion and rollback evidence
 
 An eligible differential report still remains `ReviewRequired`. The explicit

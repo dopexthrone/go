@@ -2173,10 +2173,11 @@ mod tests {
         canonical_outcome_proof_bytes, compare_frozen_corpus, compile_action_packet,
         compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, dependency_cone,
-        dependent_goals_for_obligation, invalidate_transitively, promote_self_hosting_promotion,
-        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
-        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel, validate_frozen_corpus_manifest, validate_self_hosting_review,
+        dependent_goals_for_obligation, invalidate_transitively, lowercase_hex,
+        promote_self_hosting_promotion, record_self_hosting_promotion,
+        rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
+        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
+        validate_frozen_corpus_manifest, validate_self_hosting_review,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
@@ -2186,9 +2187,9 @@ mod tests {
         NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId, ProjectSource,
         PromotionDisposition, Relationship, Reversibility, SelfHostingReview, SemanticCandidate,
         SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
-        TermRef, TermStatus, TermVersion,
+        TermRef, TermStatus, TermVersion, ValidationResult,
     };
-    use sha2::Digest;
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
 
     fn source(unresolved: bool) -> Result<ProjectSource, Box<dyn std::error::Error>> {
@@ -3204,6 +3205,119 @@ mod tests {
             .collect::<Vec<_>>();
         let report = compare_frozen_corpus(&manifest, "blueprint-m9-candidate", &candidate);
         assert!(report.eligible_for_review);
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_expected_artifacts_match_historical_hashes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let semantic = canonical_artifact_bytes(&compile_project(source(false)?, "0.1.0")?)?;
+        let graph_state = graph()?;
+        let graph_artifact = compile_graph(graph_state.clone(), "0.2.0")?;
+        let graph = canonical_graph_artifact_bytes(&graph_artifact)?;
+        let changed = NodeRef {
+            id: NodeId::new("blueprint.term.upstream")?,
+            version: TermVersion::new(1)?,
+        };
+        let invalidated = invalidate_transitively(&graph_state, &changed)?.graph;
+        let invalidation = canonical_graph_artifact_bytes(&compile_graph(invalidated, "0.2.0")?)?;
+        let decision = canonical_decision_kernel_bytes(&compile_chair_rental_decision()?)?;
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let objective = BuildObjective {
+            objective: node("blueprint.objective.historical")?,
+            source_outcome: node("blueprint.outcome.historical")?,
+            proof_obligations: vec![node("blueprint.obligation.historical")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.historical")?],
+            expected_repository_delta: vec!["crates/demo/src/lib.rs".to_owned()],
+            completion_evidence: vec!["cargo test -p demo".to_owned()],
+            reversibility: Reversibility::Reversible,
+            priority: "central".to_owned(),
+            risk: "bounded".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        let packet = canonical_action_packet_bytes(&compile_action_packet(
+            &objective,
+            ActionPacketInput {
+                governing_terms: vec![TermRef {
+                    id: TermId::new("blueprint.action-packet")?,
+                    version: TermVersion::new(1)?,
+                }],
+                packet: node("blueprint.packet.historical")?,
+                allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
+                forbidden_paths: vec!["migrations".to_owned()],
+                required_interfaces: vec!["Demo::run".to_owned()],
+                invariants: vec!["No stale dependency is accepted".to_owned()],
+                non_goals: vec!["No execution".to_owned()],
+                required_commands: vec!["cargo test -p demo".to_owned()],
+                acceptance_tests: vec!["historical proof passes".to_owned()],
+                known_holes: Vec::new(),
+                execution_budget: "one bounded action".to_owned(),
+                source_artifact_hash: "a".repeat(64),
+            },
+        )?)?;
+        let validator = serde_json::to_vec(&ValidationResult {
+            validator: "historical-compile".to_owned(),
+            obligation: "canonical output remains byte-identical".to_owned(),
+            passed: true,
+            evidence: "trusted corpus comparison passed".to_owned(),
+        })?;
+        let source_bytes = serde_json::to_vec(&source(false)?)?;
+        let artifacts = [
+            ("source", source_bytes),
+            ("semantic", semantic),
+            ("graph", graph),
+            ("invalidation", invalidation),
+            ("decision", decision),
+            ("action-packet", packet),
+            ("validator", validator),
+        ];
+        let expected = [
+            (
+                "source",
+                "594599fb076ecf7062959f672e0f61ed407c476b70688c521ea0eadcc055329e",
+            ),
+            (
+                "semantic",
+                "f9c8352036bc6ac8c203bf968add8109aafe92c6b3404b0f8f746ce3e39f5453",
+            ),
+            (
+                "graph",
+                "2b571fea10c3189dc632bec58389527e181397e518c8608e568ac9376d21a33d",
+            ),
+            (
+                "invalidation",
+                "5d5e6359258bca65f6f671fd1edfce0b45b5eae12eb22a46cb5f5a3af458850b",
+            ),
+            (
+                "decision",
+                "230e2c59bde64dcf2347fb3d99555c11fdfb90664163250a03c08a17ebe04c8e",
+            ),
+            (
+                "action-packet",
+                "556a858cd6bec2d69f084fdec8af8a5952d1408fd18cf893c306bd24e75dcd8c",
+            ),
+            (
+                "validator",
+                "8e7feff14c9c8198e93d5ffa988a717328835242f95251f5477ec6870936b3f9",
+            ),
+        ];
+        for ((category, bytes), (expected_category, expected_hash)) in
+            artifacts.iter().zip(expected.iter())
+        {
+            assert_eq!(category, expected_category);
+            let hash = lowercase_hex(&Sha256::digest(bytes));
+            assert_eq!(
+                hash, *expected_hash,
+                "historical {category} artifact changed"
+            );
+        }
         Ok(())
     }
 
