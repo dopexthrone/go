@@ -9,12 +9,12 @@ active milestone until every row marked `remaining` has a stronger artifact.
 | Frozen source, goal, graph, decision, packet, validator categories | Deterministic manifest builder, fixed expected hashes, and per-category mutation tests | proven as fixed expected-artifact corpus |
 | Differential semantic/graph/invalidation/validator changes | Immutable hashes, exact category classification, changed-candidate path, and frozen invalidation hash | proven at corpus-contract level |
 | Protected subsystem approval | Review validation and explicit human approval transition | proven |
-| Signed commit and release | v1.0.0 through v1.0.12 signed and verified | proven |
+| Signed commit and release | v1.0.0 through v1.0.14 signed and verified | proven |
 | Rollback path | Pure `Promoted` to `RolledBack` transition plus `scripts/m9-rollback-proof.sh` isolated Git rehearsal | proven |
-| Old compiler validates the new M9 pass | M8 validates preserved M0/M1 behavior; M9 emits a version-independent validator artifact; promotion records bind its hash | trusted-old release-boundary proof remaining |
+| Old compiler validates the new M9 pass | `scripts/m9-trusted-bridge-proof.sh` reproduces trusted M8/current M0/M1 bytes, verifies the version-independent bridge self-hash, and classifies a changed candidate as review-required | proven |
 
 The architecture decision is resolved by
-`docs/M9-TRUSTED-VALIDATOR-DECISION.md`. The remaining work is the trusted-old
-release-boundary proof using the emitted bridge artifact. The fixed
-expected-artifact corpus and isolated rollback rehearsal are present.
-No M10 capability is authorized by this audit.
+`docs/M9-TRUSTED-VALIDATOR-DECISION.md`. The trusted-old release-boundary proof
+is now sealed by the signed `blueprint-m9-v1.0.14` release and its repeatable
+bridge, bootstrap, and rollback scripts. M9 is complete. No M10 capability is
+authorized by this audit.
