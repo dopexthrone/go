@@ -1,14 +1,15 @@
 //! Replaceable compile-time passes and deterministic M0 artifact formation.
 
 use blueprint_domain::{
-    ActionPacket, BlockingQuestion, BuildObjective, CandidateDisposition, CandidateResolution,
-    DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel, DecisionLifecycle,
-    DerivationConfidence, DerivationProvenance, DerivedGoalRecord, GoalCompilation, GoalId,
-    GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
-    NodeId, NodeRef, NodeStatus, OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord,
-    OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId,
-    Relationship, ResolvedPhrase, SemanticCandidate, SemanticClosure, SemanticClosureClaim,
-    SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
+    ActionPacket, BlockingQuestion, BuildLoopState, BuildObjective, CandidateDisposition,
+    CandidateResolution, DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel,
+    DecisionLifecycle, DerivationConfidence, DerivationProvenance, DerivedGoalRecord,
+    GoalCompilation, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
+    GraphState, HoleReason, LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus,
+    OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
+    OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase,
+    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -190,6 +191,9 @@ pub enum EngineError {
     /// M6 objective or packet field was empty or structurally inconsistent.
     #[error("invalid action contract field `{field}`")]
     InvalidActionContract { field: &'static str },
+    /// Persistent loop state omitted a required active horizon or milestone.
+    #[error("invalid persistent loop state field `{field}`")]
+    InvalidLoopState { field: &'static str },
 }
 
 /// Ordered, duplicate-free collection of replaceable compiler passes.
@@ -628,6 +632,38 @@ pub fn compile_action_packet(
     };
     let _ = canonical_action_packet_bytes(&packet)?;
     Ok(packet)
+}
+
+/// Selects the highest-priority current objective without bypassing stop state.
+pub fn select_ready_objective(state: &BuildLoopState) -> Result<LoopDecision, EngineError> {
+    if state.horizon.id.as_str().trim().is_empty() {
+        return Err(EngineError::InvalidLoopState { field: "horizon" });
+    }
+    if state.active_milestone.trim().is_empty() {
+        return Err(EngineError::InvalidLoopState {
+            field: "active_milestone",
+        });
+    }
+    if let Some(reason) = state.stop_reason {
+        return Ok(LoopDecision::Stop { reason });
+    }
+    let mut ready = state
+        .objectives
+        .iter()
+        .filter(|objective| objective.status == blueprint_domain::ObjectiveStatus::Ready)
+        .filter(|objective| objective.risk != "blocked")
+        .collect::<Vec<_>>();
+    ready.sort_by(|left, right| {
+        (&right.priority, &left.objective).cmp(&(&left.priority, &right.objective))
+    });
+    Ok(ready.first().map_or(
+        LoopDecision::Stop {
+            reason: LoopStopReason::NoReadyObjective,
+        },
+        |objective| LoopDecision::Continue {
+            objective: objective.objective.clone(),
+        },
+    ))
 }
 
 #[derive(Serialize)]
@@ -1790,17 +1826,18 @@ mod tests {
         canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
         canonical_outcome_proof_bytes, compile_action_packet, compile_chair_rental_decision,
         compile_goal_proposal, compile_graph, compile_outcome_proof_contract, compile_project,
-        dependency_cone, dependent_goals_for_obligation, invalidate_transitively, tests_for,
-        unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel,
+        dependency_cone, dependent_goals_for_obligation, invalidate_transitively,
+        select_ready_objective, tests_for, unaffected_by, validate_build_objective,
+        validate_compilation_targets, validate_decision_kernel,
     };
     use blueprint_domain::{
-        ActionPacket, BuildObjective, CandidateDisposition, DecisionLifecycle, DecisionPhrase,
-        EdgeId, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
-        GoalStatus, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind,
-        NodeStatus, ObjectiveStatus, PassId, ProjectSource, Relationship, Reversibility,
-        SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash,
-        SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, DecisionLifecycle,
+        DecisionPhrase, EdgeId, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness,
+        GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, InvalidationDirection,
+        LoopDecision, LoopStopReason, NodeId, NodeKind, NodeStatus, ObjectiveStatus, PassId,
+        ProjectSource, Relationship, Reversibility, SemanticCandidate, SemanticClosureClaim,
+        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
+        TermVersion,
     };
     use std::collections::BTreeSet;
 
@@ -2568,6 +2605,70 @@ mod tests {
             },
         )?;
         assert_eq!(compiled.objective, objective.objective);
+        Ok(())
+    }
+
+    #[test]
+    fn persistent_loop_selects_ready_objective_and_honors_stop_reason()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(blueprint_domain::NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let mut high = BuildObjective {
+            objective: node("blueprint.objective.high")?,
+            source_outcome: node("blueprint.outcome.high")?,
+            proof_obligations: vec![node("blueprint.obligation.high")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.high")?],
+            expected_repository_delta: vec!["src/high.rs".to_owned()],
+            completion_evidence: vec!["cargo test".to_owned()],
+            reversibility: Reversibility::Reversible,
+            priority: "z".to_owned(),
+            risk: "bounded".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        let low = BuildObjective {
+            priority: "a".to_owned(),
+            objective: node("blueprint.objective.low")?,
+            source_outcome: node("blueprint.outcome.low")?,
+            proof_obligations: vec![node("blueprint.obligation.low")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.low")?],
+            expected_repository_delta: vec!["src/low.rs".to_owned()],
+            completion_evidence: vec!["cargo test".to_owned()],
+            reversibility: Reversibility::Reversible,
+            risk: "bounded".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        let state = BuildLoopState {
+            horizon: node("blueprint.horizon.demo")?,
+            active_milestone: "m8".to_owned(),
+            objectives: vec![low, high.clone()],
+            executions: Vec::new(),
+            stop_reason: None,
+        };
+        assert_eq!(
+            select_ready_objective(&state)?,
+            LoopDecision::Continue {
+                objective: high.objective.clone()
+            }
+        );
+        high.risk = "blocked".to_owned();
+        let stopped = BuildLoopState {
+            objectives: vec![high],
+            ..state
+        };
+        assert_eq!(
+            select_ready_objective(&stopped)?,
+            LoopDecision::Stop {
+                reason: LoopStopReason::NoReadyObjective
+            }
+        );
         Ok(())
     }
 }

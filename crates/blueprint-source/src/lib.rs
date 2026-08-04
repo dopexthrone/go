@@ -2,12 +2,12 @@
 
 use blueprint_domain::{
     ActionPacket, ArchitectureKind, ArchitectureNode, ArchitectureRelationship,
-    ArchitectureSnapshot, BuildObjective, DecisionKernel, DecisionPhrase, DerivationProvenance,
-    EdgeId, ExecutionRecord, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
-    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
-    OutcomeProofContract, ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact,
-    RepositoryFactKind, RepositoryIndex, SemanticTerm, SourceHash, SourceRef, TermId, TermRef,
-    TermStatus, TermVersion,
+    ArchitectureSnapshot, BuildLoopState, BuildObjective, DecisionKernel, DecisionPhrase,
+    DerivationProvenance, EdgeId, ExecutionRecord, GoalId, GoalSource, GoalStatus, GraphEdge,
+    GraphNode, GraphState, IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef,
+    NodeStatus, OutcomeProofContract, ProjectSource, Relationship, RepositoryChangeCone,
+    RepositoryFact, RepositoryFactKind, RepositoryIndex, SemanticTerm, SourceHash, SourceRef,
+    TermId, TermRef, TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -962,6 +962,51 @@ pub fn run_bounded_command(worktree: &Path, command: &str) -> Result<String, Sou
     Ok(captured)
 }
 
+/// Writes authoritative persistent-loop state to Git-backed source.
+pub fn write_build_loop_state(root: &Path, bytes: &[u8]) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/loop");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join("state-v1.json");
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads authoritative persistent-loop state from Git-backed source.
+pub fn read_build_loop_state(root: &Path) -> Result<BuildLoopState, SourceError> {
+    let path = root.join(".blueprint/loop/state-v1.json");
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "persistent loop JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes persistent-loop state with deterministic objective and execution ordering.
+pub fn canonical_build_loop_state_bytes(state: &BuildLoopState) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = state.clone();
+    canonical
+        .objectives
+        .sort_by(|left, right| left.objective.cmp(&right.objective));
+    canonical
+        .executions
+        .sort_by(|left, right| left.execution.cmp(&right.execution));
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "persistent loop JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 /// Extracts the deterministic, file-authoritative index of a Rust repository.
 pub fn load_repository_index(root: &Path, commit: &str) -> Result<RepositoryIndex, SourceError> {
     let commit = commit.trim();
@@ -1818,20 +1863,22 @@ const fn invalidation_direction(value: InvalidationDirection) -> &'static str {
 mod tests {
     use super::{
         architecture_snapshot, canonical_action_packet_bytes,
-        canonical_architecture_snapshot_bytes, canonical_build_objective_bytes,
-        canonical_execution_record_bytes, canonical_repository_index_bytes, load_repository_index,
-        parse_goal, parse_graph_edge, parse_graph_node, parse_term, read_action_packet,
-        read_architecture_snapshot, read_build_objective, read_decision_kernel,
-        read_execution_record, read_outcome_proof_contract, read_repository_index, render_goal,
-        render_graph_edge, render_graph_node, render_term, repository_change_cone,
-        run_bounded_command, write_action_packet, write_architecture_snapshot,
+        canonical_architecture_snapshot_bytes, canonical_build_loop_state_bytes,
+        canonical_build_objective_bytes, canonical_execution_record_bytes,
+        canonical_repository_index_bytes, load_repository_index, parse_goal, parse_graph_edge,
+        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
+        read_build_loop_state, read_build_objective, read_decision_kernel, read_execution_record,
+        read_outcome_proof_contract, read_repository_index, render_goal, render_graph_edge,
+        render_graph_node, render_term, repository_change_cone, run_bounded_command,
+        write_action_packet, write_architecture_snapshot, write_build_loop_state,
         write_build_objective, write_decision_kernel, write_execution_record,
         write_outcome_proof_contract, write_repository_index,
     };
     use blueprint_domain::{
-        ActionPacket, ArchitectureKind, BuildObjective, ExecutionRecord, ExecutionStatus, NodeId,
-        NodeRef, ObjectiveStatus, OutcomeProofContract, RepositoryFactKind, Reversibility,
-        SourceRef, TermId, TermRef, TermVersion, ValidationResult,
+        ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, ExecutionRecord,
+        ExecutionStatus, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
+        RepositoryFactKind, Reversibility, SourceRef, TermId, TermRef, TermVersion,
+        ValidationResult,
     };
 
     const TERM: &str = r#"+++
@@ -2156,6 +2203,26 @@ The evaluation explicitly tests the requirement.
         let output = run_bounded_command(root.path(), "cargo --version")?;
         assert!(output.contains("cargo"));
         assert!(run_bounded_command(root.path(), "sh -c true").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn persistent_loop_state_round_trips_as_authoritative_json()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let state = BuildLoopState {
+            horizon: NodeRef {
+                id: NodeId::new("blueprint.horizon.demo")?,
+                version: TermVersion::new(1)?,
+            },
+            active_milestone: "m8".to_owned(),
+            objectives: Vec::new(),
+            executions: Vec::new(),
+            stop_reason: None,
+        };
+        let bytes = canonical_build_loop_state_bytes(&state)?;
+        write_build_loop_state(root.path(), &bytes)?;
+        assert_eq!(read_build_loop_state(root.path())?, state);
         Ok(())
     }
 }

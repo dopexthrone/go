@@ -274,7 +274,7 @@ Before implementing M7:
 8. preserve M0–M6 reproduction;
 9. stop if M7 requires changing a sealed invariant.
 
-The first M7 implementation action is the smallest action that adds an immutable execution record and independent validation contract without autonomous continuation or production deployment.
+The first M8 implementation action is the smallest action that adds a persistent loop decision and explicit stop-condition contract without autonomous continuation or later-milestone workbench features.
 
 ## Native `/goal` and Blueprint `$goal`
 

@@ -1149,6 +1149,56 @@ pub struct ExecutionRecord {
     pub failure_class: Option<FailureClass>,
 }
 
+/// Authoritative reason that forbids another loop iteration.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopStopReason {
+    /// A blocking semantic hole remains.
+    SemanticHole,
+    /// Requirements or locked meanings conflict.
+    Conflict,
+    /// An irreversible decision lacks approval.
+    UnauthorizedIrreversibleDecision,
+    /// A trust or security boundary changed.
+    SecurityChange,
+    /// Validation failed repeatedly.
+    RepeatedValidationFailure,
+    /// The loop budget is exhausted.
+    BudgetExhausted,
+    /// The authoritative goal is complete.
+    GoalComplete,
+    /// Authoritative state is inconsistent.
+    InconsistentState,
+    /// The next objective exceeds the active milestone.
+    ScopeOverflow,
+    /// No ready objective exists.
+    NoReadyObjective,
+}
+
+/// Authoritative state loaded for one persistent-loop iteration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BuildLoopState {
+    /// Long-horizon goal identity.
+    pub horizon: NodeRef,
+    /// Active milestone identity.
+    pub active_milestone: String,
+    /// Candidate objectives available to the loop.
+    pub objectives: Vec<BuildObjective>,
+    /// Prior execution evidence.
+    pub executions: Vec<ExecutionRecord>,
+    /// Persisted stop reason, if iteration is forbidden.
+    pub stop_reason: Option<LoopStopReason>,
+}
+
+/// Result of deterministic loop selection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum LoopDecision {
+    /// Compile and execute this exact ready objective.
+    Continue { objective: NodeRef },
+    /// Stop before selecting another objective.
+    Stop { reason: LoopStopReason },
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {
