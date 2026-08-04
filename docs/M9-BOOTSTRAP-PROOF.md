@@ -44,3 +44,32 @@ from `0.1.0` to `0.1.1`. Against the same signed M8 source tree:
 The temporary candidate was not committed or promoted. This proves the
 differential gate has an observable negative path as well as the identical
 output path.
+
+## Frozen corpus coverage
+
+The deterministic corpus contract covers each required historical category:
+
+| Category | Git-backed source class |
+|---|---|
+| source | goal/source records |
+| goal | semantic compilation artifacts |
+| graph | typed graph artifacts |
+| decision | compiled decision kernels |
+| action packet | bounded implementation packets |
+| validator | independent validation results |
+
+The engine test `frozen_corpus_covers_all_m9_artifact_categories_deterministically`
+builds this manifest in two source orders and compares the resulting candidate
+outputs. The manifest remains immutable: candidate output cannot rewrite the
+trusted hashes, and extra, duplicate, missing, or changed artifacts make the
+differential report ineligible for promotion.
+
+## Promotion and rollback evidence
+
+An eligible differential report still remains `ReviewRequired`. The explicit
+human approval operation produces `HumanApproved` review evidence, which can be
+recorded as a `Prepared` promotion containing the candidate commit and signed
+release tag. Separate pure transitions record `Promoted` and then
+`RolledBack`; neither transition performs Git mutation. Canonical promotion
+records are persisted under `.blueprint/self-hosting/promotions/`, preserving
+the rollback reference and the approval evidence in the Git-backed state.

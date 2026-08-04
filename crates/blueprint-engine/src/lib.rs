@@ -854,6 +854,12 @@ pub enum SelfHostingReviewError {
     /// Promotion evidence cannot be recorded before human approval.
     #[error("self-hosting review is not human-approved")]
     PromotionNotApproved,
+    /// Promotion can only be applied to a prepared record.
+    #[error("self-hosting promotion is not prepared")]
+    PromotionNotPrepared,
+    /// Rollback can only be applied to a promoted record.
+    #[error("self-hosting promotion is not active")]
+    PromotionNotActive,
     /// Protected subsystem names must be canonical and unique.
     #[error("protected subsystem list is not canonical")]
     NonCanonicalProtectedSubsystems,
@@ -958,6 +964,51 @@ pub fn record_self_hosting_promotion(
         release_tag,
         status: blueprint_domain::PromotionStatus::Prepared,
     })
+}
+
+/// Applies the explicit release transition to a prepared promotion record.
+/// This pure operation records state; the caller remains responsible for the
+/// separately authorized Git/tag mutation and its execution evidence.
+pub fn promote_self_hosting_promotion(
+    mut promotion: SelfHostingPromotion,
+) -> Result<SelfHostingPromotion, SelfHostingReviewError> {
+    validate_self_hosting_review(&promotion.review)?;
+    if !matches!(
+        promotion.review.disposition,
+        blueprint_domain::PromotionDisposition::HumanApproved
+    ) {
+        return Err(SelfHostingReviewError::PromotionNotApproved);
+    }
+    if !matches!(
+        promotion.status,
+        blueprint_domain::PromotionStatus::Prepared
+    ) {
+        return Err(SelfHostingReviewError::PromotionNotPrepared);
+    }
+    if promotion.candidate_commit.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("candidate_commit"));
+    }
+    if promotion.release_tag.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("release_tag"));
+    }
+    promotion.status = blueprint_domain::PromotionStatus::Promoted;
+    Ok(promotion)
+}
+
+/// Records an explicit rollback transition using the review's trusted
+/// rollback reference. No repository mutation is performed by this function.
+pub fn rollback_self_hosting_promotion(
+    mut promotion: SelfHostingPromotion,
+) -> Result<SelfHostingPromotion, SelfHostingReviewError> {
+    validate_self_hosting_review(&promotion.review)?;
+    if !matches!(
+        promotion.status,
+        blueprint_domain::PromotionStatus::Promoted
+    ) {
+        return Err(SelfHostingReviewError::PromotionNotActive);
+    }
+    promotion.status = blueprint_domain::PromotionStatus::RolledBack;
+    Ok(promotion)
 }
 
 #[derive(Serialize)]
@@ -2122,10 +2173,10 @@ mod tests {
         canonical_outcome_proof_bytes, compare_frozen_corpus, compile_action_packet,
         compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, dependency_cone,
-        dependent_goals_for_obligation, invalidate_transitively, record_self_hosting_promotion,
-        select_ready_objective, tests_for, unaffected_by, validate_build_objective,
-        validate_compilation_targets, validate_decision_kernel, validate_frozen_corpus_manifest,
-        validate_self_hosting_review,
+        dependent_goals_for_obligation, invalidate_transitively, promote_self_hosting_promotion,
+        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
+        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel, validate_frozen_corpus_manifest, validate_self_hosting_review,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
@@ -3112,8 +3163,9 @@ mod tests {
     fn frozen_corpus_covers_all_m9_artifact_categories_deterministically()
     -> Result<(), Box<dyn std::error::Error>> {
         let categories = [
+            ("blueprint.artifact.source", ".blueprint/goals/goal.md"),
             (
-                "blueprint.artifact.semantic",
+                "blueprint.artifact.goal",
                 ".blueprint/compilations/goal.json",
             ),
             ("blueprint.artifact.graph", ".blueprint/graph/artifact.json"),
@@ -3188,6 +3240,13 @@ mod tests {
         assert_eq!(
             promotion.status,
             blueprint_domain::PromotionStatus::Prepared
+        );
+        let promoted = promote_self_hosting_promotion(promotion)?;
+        assert_eq!(promoted.status, blueprint_domain::PromotionStatus::Promoted);
+        let rolled_back = rollback_self_hosting_promotion(promoted)?;
+        assert_eq!(
+            rolled_back.status,
+            blueprint_domain::PromotionStatus::RolledBack
         );
         Ok(())
     }
