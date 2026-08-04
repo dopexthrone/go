@@ -73,3 +73,16 @@ release tag. Separate pure transitions record `Promoted` and then
 `RolledBack`; neither transition performs Git mutation. Canonical promotion
 records are persisted under `.blueprint/self-hosting/promotions/`, preserving
 the rollback reference and the approval evidence in the Git-backed state.
+
+The CLI command
+
+```text
+blueprint --root <trusted-root> self-host verify \
+  --candidate-root <candidate-root> \
+  --candidate-compiler <identity> --persist
+```
+
+loads the trusted manifest, rejects unsafe source paths, reads the candidate
+artifacts, emits the canonical differential report, and optionally persists it
+under `.blueprint/differential/`. Its integration proof covers both an
+eligible byte-identical candidate and a changed candidate requiring review.

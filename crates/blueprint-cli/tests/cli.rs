@@ -1,6 +1,12 @@
 use std::fs;
 use std::process::Command;
 
+use blueprint_domain::{NodeId, NodeRef, TermVersion};
+use blueprint_engine::build_frozen_corpus_manifest;
+use blueprint_source::{
+    canonical_frozen_corpus_manifest_bytes, read_differential_report, write_frozen_corpus_manifest,
+};
+
 #[test]
 fn init_and_goal_add_create_human_readable_source() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
@@ -136,6 +142,67 @@ fn graph_queries_and_stale_gate_are_observable() -> Result<(), Box<dyn std::erro
     )?;
     assert!(!gated.status.success());
     assert!(String::from_utf8_lossy(&gated.stderr).contains("is stale and cannot compile"));
+    Ok(())
+}
+
+#[test]
+fn self_host_verify_compares_and_persists_frozen_corpus_evidence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let trusted = tempfile::tempdir()?;
+    let candidate = tempfile::tempdir()?;
+    let source = "fixture/artifact.json";
+    let bytes = b"trusted artifact\n";
+    fs::create_dir_all(trusted.path().join("fixture"))?;
+    fs::create_dir_all(candidate.path().join("fixture"))?;
+    fs::write(trusted.path().join(source), bytes)?;
+    fs::write(candidate.path().join(source), bytes)?;
+    let artifact = NodeRef {
+        id: NodeId::new("blueprint.artifact.fixture")?,
+        version: TermVersion::new(1)?,
+    };
+    let manifest = build_frozen_corpus_manifest(
+        "trusted-compiler",
+        &[(artifact, source.to_owned(), bytes.to_vec())],
+    )?;
+    let manifest_bytes = canonical_frozen_corpus_manifest_bytes(&manifest)?;
+    write_frozen_corpus_manifest(trusted.path(), &manifest_bytes)?;
+
+    let first = blueprint(
+        trusted.path(),
+        &[
+            "self-host",
+            "verify",
+            "--candidate-root",
+            candidate.path().to_str().ok_or("candidate path")?,
+            "--candidate-compiler",
+            "candidate-compiler",
+            "--persist",
+        ],
+    )?;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(String::from_utf8(first.stdout)?.contains("\"eligible_for_review\":true"));
+    let report = read_differential_report(trusted.path(), "candidate-compiler")?;
+    assert!(report.eligible_for_review);
+
+    fs::write(candidate.path().join(source), b"changed artifact\n")?;
+    let second = blueprint(
+        trusted.path(),
+        &[
+            "self-host",
+            "verify",
+            "--candidate-root",
+            candidate.path().to_str().ok_or("candidate path")?,
+            "--candidate-compiler",
+            "candidate-compiler",
+        ],
+    )?;
+    assert!(second.status.success());
+    let changed = String::from_utf8(second.stdout)?;
+    assert!(changed.contains("output_difference_requires_review"));
     Ok(())
 }
 

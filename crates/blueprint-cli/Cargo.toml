@@ -19,6 +19,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+blueprint-domain = { path = "../blueprint-domain" }
+blueprint-engine = { path = "../blueprint-engine" }
+blueprint-source = { path = "../blueprint-source" }
 tempfile.workspace = true
 
 [lints]

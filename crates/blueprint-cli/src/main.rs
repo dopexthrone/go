@@ -4,12 +4,13 @@ use blueprint_domain::{
     DecisionPhrase, GoalId, GoalSource, GoalStatus, NodeId, NodeRef, TermId, TermRef, TermVersion,
 };
 use blueprint_engine::{
-    canonical_artifact_bytes, canonical_graph_artifact_bytes, compile_graph, compile_project,
-    dependency_cone, invalidate_transitively, tests_for, unaffected_by,
-    validate_compilation_targets,
+    canonical_artifact_bytes, canonical_graph_artifact_bytes, compare_frozen_corpus, compile_graph,
+    compile_project, dependency_cone, invalidate_transitively, tests_for, unaffected_by,
+    validate_compilation_targets, validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
-    SourceError, initialize_project, load_graph, load_project, load_terms_dir, write_goal,
+    SourceError, canonical_differential_report_bytes, initialize_project, load_graph, load_project,
+    load_terms_dir, read_frozen_corpus_manifest, write_differential_report, write_goal,
 };
 use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
 use clap::{Parser, Subcommand};
@@ -56,6 +57,11 @@ enum Command {
     Graph {
         #[command(subcommand)]
         command: GraphCommand,
+    },
+    /// Verify a candidate compiler against Git-backed frozen corpus evidence.
+    SelfHost {
+        #[command(subcommand)]
+        command: SelfHostCommand,
     },
 }
 
@@ -133,6 +139,22 @@ enum GraphCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum SelfHostCommand {
+    /// Compare candidate source artifacts against the trusted manifest.
+    Verify {
+        /// Candidate repository root whose manifest source paths are read.
+        #[arg(long)]
+        candidate_root: PathBuf,
+        /// Candidate compiler identity recorded in the differential report.
+        #[arg(long)]
+        candidate_compiler: String,
+        /// Persist the canonical report under `.blueprint/differential`.
+        #[arg(long)]
+        persist: bool,
+    },
+}
+
 #[derive(Debug, Error)]
 enum CliError {
     #[error(transparent)]
@@ -141,6 +163,8 @@ enum CliError {
     Validation(#[from] ValidationError),
     #[error(transparent)]
     Engine(#[from] blueprint_engine::EngineError),
+    #[error(transparent)]
+    Corpus(#[from] blueprint_engine::CorpusValidationError),
     #[error(transparent)]
     Identifier(#[from] blueprint_domain::IdentifierError),
     #[error(transparent)]
@@ -157,6 +181,8 @@ enum CliError {
     Output(#[from] io::Error),
     #[error("JSON serialization failed: {0}")]
     Serialization(String),
+    #[error("frozen corpus source path `{0}` must be relative and cannot contain `..`")]
+    InvalidCorpusSource(String),
 }
 
 fn main() -> ExitCode {
@@ -296,6 +322,41 @@ fn execute(cli: Cli) -> Result<(), CliError> {
             validate_compilation_targets(&result.graph, &targets)?;
             let artifact = compile_graph(result.graph, M1_COMPILER_VERSION)?;
             write_bytes(&canonical_graph_artifact_bytes(&artifact)?)
+        }
+        Command::SelfHost {
+            command:
+                SelfHostCommand::Verify {
+                    candidate_root,
+                    candidate_compiler,
+                    persist,
+                },
+        } => {
+            let manifest = read_frozen_corpus_manifest(&cli.root)?;
+            validate_frozen_corpus_manifest(&manifest)?;
+            let mut candidate_entries = Vec::with_capacity(manifest.entries.len());
+            for entry in &manifest.entries {
+                let source = std::path::Path::new(&entry.source);
+                if source.is_absolute()
+                    || source
+                        .components()
+                        .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    return Err(CliError::InvalidCorpusSource(entry.source.clone()));
+                }
+                let bytes = std::fs::read(candidate_root.join(source)).map_err(|source_error| {
+                    SourceError::Io {
+                        path: candidate_root.join(source),
+                        source: source_error,
+                    }
+                })?;
+                candidate_entries.push((entry.artifact.clone(), bytes));
+            }
+            let report = compare_frozen_corpus(&manifest, &candidate_compiler, &candidate_entries);
+            let bytes = canonical_differential_report_bytes(&report)?;
+            if persist {
+                write_differential_report(&cli.root, &report, &bytes)?;
+            }
+            write_bytes(&bytes)
         }
     }
 }
