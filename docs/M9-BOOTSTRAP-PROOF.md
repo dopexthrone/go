@@ -103,6 +103,12 @@ With `--bridge`, the same command emits the version-independent
 The artifact binds its own hash to the trusted manifest and differential
 classification; promotion records retain that validator-artifact hash.
 
+The release-boundary script `scripts/m9-trusted-bridge-proof.sh` builds the
+trusted M8 and candidate compilers, verifies M0/M1 byte identity, asks the
+candidate to emit the bridge artifact, checks its schema and self-hash with
+version-independent tooling, and proves a changed candidate becomes
+review-required.
+
 The isolated `scripts/m9-rollback-proof.sh` rehearsal creates trusted and
 candidate commits, checks out the candidate, then restores the exact trusted
 commit recorded as the rollback reference. It verifies that candidate-only
