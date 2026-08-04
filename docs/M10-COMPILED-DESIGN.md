@@ -1,6 +1,6 @@
 # M10 compiled design
 
-Status: active milestone; first bounded objective implemented and verified.
+Status: active milestone; five bounded objectives implemented and verified.
 
 Source goal: `.blueprint/goals/blueprint.goal.m10-operational-workbench-v1.md`
 

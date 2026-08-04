@@ -260,19 +260,24 @@ Until explicitly activated, do not build generic support for other harnesses, di
 
 ## 17. Current active milestone
 
-Activate **M9 — Safe self-hosting**. M0–M8 are sealed; M10–M12 remain visible but inactive.
+Activate **M10 — Operational workbench**. M0–M9 are sealed; M11–M12 remain
+visible but inactive. The signed M10 releases currently establish deterministic
+projection, typed mutation validation, authority-gated application, loop
+selection, operational state projection, and retained operation-result
+projection. M10 remains active until its complete exit gate is explicitly
+compiled and signed.
 
-Before implementing M9:
+Before implementing or advancing M10:
 
-1. compile M9 as a Blueprint goal;
+1. compile the current M10 objective as a Blueprint goal;
 2. identify every decision-bearing phrase;
 3. derive M9 proof obligations;
 4. identify unresolved semantic terms;
 5. list architecture decisions M3 genuinely requires;
 6. produce bounded build objectives;
 7. execute only the first accepted objective;
-8. preserve M0–M8 reproduction;
-9. stop if M9 requires changing a sealed invariant.
+8. preserve M0–M9 reproduction;
+9. stop if M10 requires changing a sealed invariant.
 
 The first M9 implementation action is the smallest frozen-corpus and differential-compilation contract without self-promotion or protected-subsystem changes.
 
