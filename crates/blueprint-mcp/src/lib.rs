@@ -283,7 +283,12 @@ fn compile_goal(root: &Path, arguments: Value) -> Result<Value, ToolError> {
     remaining.goals.remove(index);
     let artifact =
         compile_goal_proposal(remaining, proposal_from_goal(&goal), M2_COMPILER_VERSION)?;
-    Ok(json!({"artifact": artifact}))
+    let bytes = canonical_goal_interaction_bytes(&artifact)?;
+    let compilation_path = write_goal_compilation(root, &artifact.goal_source, &bytes)?;
+    Ok(json!({
+        "artifact": artifact,
+        "compilation_source": relative_path(root, compilation_path),
+    }))
 }
 
 fn get_questions(root: &Path, arguments: Value) -> Result<Value, ToolError> {

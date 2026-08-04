@@ -1,14 +1,14 @@
 //! Replaceable compile-time passes and deterministic M0 artifact formation.
 
 use blueprint_domain::{
-    BlockingQuestion, CandidateDisposition, CandidateResolution, DecisionAlternative,
-    DecisionEvidence, DecisionId, DecisionKernel, DecisionLifecycle, DerivationConfidence,
-    DerivationProvenance, DerivedGoalRecord, GoalCompilation, GoalId, GoalInteractionArtifact,
-    GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason, NodeId, NodeRef, NodeStatus,
-    OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
-    OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase,
-    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
-    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
+    ActionPacket, BlockingQuestion, BuildObjective, CandidateDisposition, CandidateResolution,
+    DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel, DecisionLifecycle,
+    DerivationConfidence, DerivationProvenance, DerivedGoalRecord, GoalCompilation, GoalId,
+    GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
+    NodeId, NodeRef, NodeStatus, OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord,
+    OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId,
+    Relationship, ResolvedPhrase, SemanticCandidate, SemanticClosure, SemanticClosureClaim,
+    SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -187,6 +187,9 @@ pub enum EngineError {
         /// Kernel field that failed validation.
         field: &'static str,
     },
+    /// M6 objective or packet field was empty or structurally inconsistent.
+    #[error("invalid action contract field `{field}`")]
+    InvalidActionContract { field: &'static str },
 }
 
 /// Ordered, duplicate-free collection of replaceable compiler passes.
@@ -507,6 +510,55 @@ fn canonicalize_source(source: &mut ProjectSource) {
 /// Serializes an artifact as compact canonical JSON with one trailing newline.
 pub fn canonical_artifact_bytes(artifact: &CompilationArtifact) -> Result<Vec<u8>, EngineError> {
     let mut bytes = serde_json::to_vec(artifact)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Validates the bounded M6 objective contract before packetization.
+pub fn validate_build_objective(objective: &BuildObjective) -> Result<(), EngineError> {
+    if objective.objective.id.as_str().trim().is_empty() {
+        return Err(EngineError::InvalidActionContract { field: "objective" });
+    }
+    if objective.proof_obligations.is_empty() || objective.dependency_closure.is_empty() {
+        return Err(EngineError::InvalidActionContract {
+            field: "dependency_closure",
+        });
+    }
+    if objective.expected_repository_delta.is_empty()
+        || objective.completion_evidence.is_empty()
+        || objective.priority.trim().is_empty()
+        || objective.risk.trim().is_empty()
+    {
+        return Err(EngineError::InvalidActionContract {
+            field: "completion_evidence",
+        });
+    }
+    Ok(())
+}
+
+/// Validates and canonically serializes an immutable M6 action packet.
+pub fn canonical_action_packet_bytes(packet: &ActionPacket) -> Result<Vec<u8>, EngineError> {
+    if packet.allowed_paths.is_empty()
+        || packet.required_commands.is_empty()
+        || packet.execution_budget.trim().is_empty()
+        || packet.source_artifact_hash.trim().is_empty()
+    {
+        return Err(EngineError::InvalidActionContract {
+            field: "action_packet",
+        });
+    }
+    let mut canonical = packet.clone();
+    canonical.governing_terms.sort();
+    canonical.requirements.sort();
+    canonical.affected_architecture.sort();
+    canonical.allowed_paths.sort();
+    canonical.forbidden_paths.sort();
+    canonical.required_interfaces.sort();
+    canonical.non_goals.sort();
+    canonical.required_commands.sort();
+    canonical.known_holes.sort();
+    let mut bytes = serde_json::to_vec(&canonical)
         .map_err(|error| EngineError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -1667,21 +1719,21 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
-        PassOutput, affected_architecture_nodes, answer_goal_question, canonical_artifact_bytes,
-        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
-        canonical_graph_artifact_bytes, canonical_outcome_proof_bytes,
-        compile_chair_rental_decision, compile_goal_proposal, compile_graph,
-        compile_outcome_proof_contract, compile_project, dependency_cone,
+        PassOutput, affected_architecture_nodes, answer_goal_question,
+        canonical_action_packet_bytes, canonical_artifact_bytes, canonical_decision_kernel_bytes,
+        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
+        canonical_outcome_proof_bytes, compile_chair_rental_decision, compile_goal_proposal,
+        compile_graph, compile_outcome_proof_contract, compile_project, dependency_cone,
         dependent_goals_for_obligation, invalidate_transitively, tests_for, unaffected_by,
-        validate_compilation_targets, validate_decision_kernel,
+        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
     };
     use blueprint_domain::{
-        CandidateDisposition, DecisionLifecycle, DecisionPhrase, EdgeId, GoalId,
-        GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
-        GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind, NodeStatus, PassId,
-        ProjectSource, Relationship, SemanticCandidate, SemanticClosureClaim,
-        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
-        TermVersion,
+        ActionPacket, BuildObjective, CandidateDisposition, DecisionLifecycle, DecisionPhrase,
+        EdgeId, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
+        GoalStatus, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind,
+        NodeStatus, ObjectiveStatus, PassId, ProjectSource, Relationship, Reversibility,
+        SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash,
+        SourceRef, TermId, TermRef, TermStatus, TermVersion,
     };
     use std::collections::BTreeSet;
 
@@ -2380,6 +2432,51 @@ mod tests {
             canonical_graph_artifact_bytes(&original)?,
             canonical_graph_artifact_bytes(&restored)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn m6_action_packet_is_bounded_and_canonical() -> Result<(), Box<dyn std::error::Error>> {
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(blueprint_domain::NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let objective = BuildObjective {
+            objective: node("blueprint.objective.demo")?,
+            source_outcome: node("blueprint.outcome.demo")?,
+            proof_obligations: vec![node("blueprint.obligation.demo")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.demo")?],
+            expected_repository_delta: vec!["crates/demo/src/lib.rs".to_owned()],
+            completion_evidence: vec!["cargo test -p demo".to_owned()],
+            reversibility: Reversibility::Reversible,
+            priority: "central".to_owned(),
+            risk: "bounded".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        validate_build_objective(&objective)?;
+        let packet = ActionPacket {
+            packet: node("blueprint.packet.demo")?,
+            objective: objective.objective,
+            governing_terms: Vec::new(),
+            requirements: vec![node("blueprint.obligation.demo")?],
+            affected_architecture: Vec::new(),
+            allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
+            forbidden_paths: vec!["migrations".to_owned()],
+            required_interfaces: vec!["Demo::run".to_owned()],
+            non_goals: vec!["No execution".to_owned()],
+            required_commands: vec!["cargo test -p demo".to_owned()],
+            known_holes: Vec::new(),
+            execution_budget: "one bounded action".to_owned(),
+            reversibility: Reversibility::Reversible,
+            source_artifact_hash: "a".repeat(64),
+        };
+        let first = canonical_action_packet_bytes(&packet)?;
+        let second = canonical_action_packet_bytes(&packet)?;
+        assert_eq!(first, second);
         Ok(())
     }
 }

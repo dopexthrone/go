@@ -973,6 +973,90 @@ pub struct RepositoryChangeCone {
     pub parallel_conflicts: Vec<String>,
 }
 
+/// Lifecycle of a bounded implementation objective.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectiveStatus {
+    /// Compiled but not yet packetized.
+    Ready,
+    /// Superseded by a newer source state.
+    Stale,
+    /// Accepted for future execution, never executed by M6.
+    Packetized,
+}
+
+/// Explicit reversibility classification for an objective.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reversibility {
+    /// Baseline restoration is recorded and deterministic.
+    Reversible,
+    /// Restoration requires an explicit approval boundary.
+    IrreversibleWithApproval,
+}
+
+/// Smallest complete implementation objective derived from trusted state.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BuildObjective {
+    /// Immutable objective identity.
+    pub objective: NodeRef,
+    /// Trusted outcome governing the objective.
+    pub source_outcome: NodeRef,
+    /// Proof obligations that must remain satisfied.
+    pub proof_obligations: Vec<NodeRef>,
+    /// Compiled decisions that govern implementation.
+    pub decisions: Vec<NodeRef>,
+    /// Architecture nodes requiring change.
+    pub architecture_change: Vec<NodeRef>,
+    /// Exact dependency closure for the objective.
+    pub dependency_closure: Vec<NodeRef>,
+    /// Expected bounded repository delta.
+    pub expected_repository_delta: Vec<String>,
+    /// Observable completion evidence.
+    pub completion_evidence: Vec<String>,
+    /// Recorded reversibility.
+    pub reversibility: Reversibility,
+    /// Explicit priority and risk labels.
+    pub priority: String,
+    /// Bounded risk statement.
+    pub risk: String,
+    /// Current objective lifecycle state.
+    pub status: ObjectiveStatus,
+}
+
+/// Immutable Codex implementation context compiled from one objective.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ActionPacket {
+    /// Immutable packet identity.
+    pub packet: NodeRef,
+    /// Objective this packet implements.
+    pub objective: NodeRef,
+    /// Governing semantic term references.
+    pub governing_terms: Vec<TermRef>,
+    /// Applicable requirements and decisions.
+    pub requirements: Vec<NodeRef>,
+    /// Affected architecture nodes.
+    pub affected_architecture: Vec<NodeRef>,
+    /// Repository paths Codex may change.
+    pub allowed_paths: Vec<String>,
+    /// Repository paths Codex must not change.
+    pub forbidden_paths: Vec<String>,
+    /// Required interfaces and invariants.
+    pub required_interfaces: Vec<String>,
+    /// Explicit non-goals.
+    pub non_goals: Vec<String>,
+    /// Deterministic commands and acceptance tests.
+    pub required_commands: Vec<String>,
+    /// Known non-blocking holes preserved for review.
+    pub known_holes: Vec<String>,
+    /// Finite execution bound; M6 does not execute it.
+    pub execution_budget: String,
+    /// Baseline restoration policy.
+    pub reversibility: Reversibility,
+    /// Source artifact hash binding this packet.
+    pub source_artifact_hash: String,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {
