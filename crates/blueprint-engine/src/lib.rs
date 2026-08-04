@@ -551,17 +551,83 @@ pub fn canonical_action_packet_bytes(packet: &ActionPacket) -> Result<Vec<u8>, E
     let mut canonical = packet.clone();
     canonical.governing_terms.sort();
     canonical.requirements.sort();
+    canonical.decisions.sort();
     canonical.affected_architecture.sort();
     canonical.allowed_paths.sort();
     canonical.forbidden_paths.sort();
     canonical.required_interfaces.sort();
+    canonical.invariants.sort();
     canonical.non_goals.sort();
     canonical.required_commands.sort();
+    canonical.acceptance_tests.sort();
     canonical.known_holes.sort();
     let mut bytes = serde_json::to_vec(&canonical)
         .map_err(|error| EngineError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Inputs that are not derived from a build objective when compiling a packet.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionPacketInput {
+    /// Immutable packet identity.
+    pub packet: NodeRef,
+    /// Governing semantic terms.
+    pub governing_terms: Vec<TermRef>,
+    /// Paths Codex may change.
+    pub allowed_paths: Vec<String>,
+    /// Paths Codex must not change.
+    pub forbidden_paths: Vec<String>,
+    /// Required interfaces.
+    pub required_interfaces: Vec<String>,
+    /// Required invariants.
+    pub invariants: Vec<String>,
+    /// Explicit non-goals.
+    pub non_goals: Vec<String>,
+    /// Required commands.
+    pub required_commands: Vec<String>,
+    /// Independent acceptance tests.
+    pub acceptance_tests: Vec<String>,
+    /// Known non-blocking holes.
+    pub known_holes: Vec<String>,
+    /// Finite future execution budget.
+    pub execution_budget: String,
+    /// Source artifact hash binding the packet.
+    pub source_artifact_hash: String,
+}
+
+/// Compiles one immutable action packet from a validated build objective.
+pub fn compile_action_packet(
+    objective: &BuildObjective,
+    input: ActionPacketInput,
+) -> Result<ActionPacket, EngineError> {
+    validate_build_objective(objective)?;
+    if input.governing_terms.is_empty() {
+        return Err(EngineError::InvalidActionContract {
+            field: "governing_terms",
+        });
+    }
+    let packet = ActionPacket {
+        packet: input.packet,
+        objective: objective.objective.clone(),
+        governing_terms: input.governing_terms,
+        requirements: objective.proof_obligations.clone(),
+        decisions: objective.decisions.clone(),
+        affected_architecture: objective.architecture_change.clone(),
+        allowed_paths: input.allowed_paths,
+        forbidden_paths: input.forbidden_paths,
+        required_interfaces: input.required_interfaces,
+        invariants: input.invariants,
+        non_goals: input.non_goals,
+        required_commands: input.required_commands,
+        acceptance_tests: input.acceptance_tests,
+        known_holes: input.known_holes,
+        execution_budget: input.execution_budget,
+        reversibility: objective.reversibility,
+        source_artifact_hash: input.source_artifact_hash,
+    };
+    let _ = canonical_action_packet_bytes(&packet)?;
+    Ok(packet)
 }
 
 #[derive(Serialize)]
@@ -1718,14 +1784,15 @@ fn lowercase_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CompilationState, CompilerContext, CompilerPass, CompilerPipeline, EngineError, PassError,
-        PassOutput, affected_architecture_nodes, answer_goal_question,
+        ActionPacketInput, CompilationState, CompilerContext, CompilerPass, CompilerPipeline,
+        EngineError, PassError, PassOutput, affected_architecture_nodes, answer_goal_question,
         canonical_action_packet_bytes, canonical_artifact_bytes, canonical_decision_kernel_bytes,
         canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
-        canonical_outcome_proof_bytes, compile_chair_rental_decision, compile_goal_proposal,
-        compile_graph, compile_outcome_proof_contract, compile_project, dependency_cone,
-        dependent_goals_for_obligation, invalidate_transitively, tests_for, unaffected_by,
-        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
+        canonical_outcome_proof_bytes, compile_action_packet, compile_chair_rental_decision,
+        compile_goal_proposal, compile_graph, compile_outcome_proof_contract, compile_project,
+        dependency_cone, dependent_goals_for_obligation, invalidate_transitively, tests_for,
+        unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel,
     };
     use blueprint_domain::{
         ActionPacket, BuildObjective, CandidateDisposition, DecisionLifecycle, DecisionPhrase,
@@ -2460,15 +2527,18 @@ mod tests {
         validate_build_objective(&objective)?;
         let packet = ActionPacket {
             packet: node("blueprint.packet.demo")?,
-            objective: objective.objective,
+            objective: objective.objective.clone(),
             governing_terms: Vec::new(),
             requirements: vec![node("blueprint.obligation.demo")?],
+            decisions: Vec::new(),
             affected_architecture: Vec::new(),
             allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
             forbidden_paths: vec!["migrations".to_owned()],
             required_interfaces: vec!["Demo::run".to_owned()],
+            invariants: vec!["No stale dependency is accepted".to_owned()],
             non_goals: vec!["No execution".to_owned()],
             required_commands: vec!["cargo test -p demo".to_owned()],
+            acceptance_tests: vec!["occupancy proof passes".to_owned()],
             known_holes: Vec::new(),
             execution_budget: "one bounded action".to_owned(),
             reversibility: Reversibility::Reversible,
@@ -2477,6 +2547,27 @@ mod tests {
         let first = canonical_action_packet_bytes(&packet)?;
         let second = canonical_action_packet_bytes(&packet)?;
         assert_eq!(first, second);
+        let compiled = compile_action_packet(
+            &objective,
+            ActionPacketInput {
+                governing_terms: vec![TermRef {
+                    id: TermId::new("blueprint.action-packet")?,
+                    version: TermVersion::new(1)?,
+                }],
+                packet: node("blueprint.packet.compiled")?,
+                allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
+                forbidden_paths: vec!["migrations".to_owned()],
+                required_interfaces: vec!["Demo::run".to_owned()],
+                invariants: vec!["No stale dependency is accepted".to_owned()],
+                non_goals: vec!["No execution".to_owned()],
+                required_commands: vec!["cargo test -p demo".to_owned()],
+                acceptance_tests: vec!["occupancy proof passes".to_owned()],
+                known_holes: Vec::new(),
+                execution_budget: "one bounded action".to_owned(),
+                source_artifact_hash: "a".repeat(64),
+            },
+        )?;
+        assert_eq!(compiled.objective, objective.objective);
         Ok(())
     }
 }

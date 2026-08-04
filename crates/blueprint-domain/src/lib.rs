@@ -1035,6 +1035,8 @@ pub struct ActionPacket {
     pub governing_terms: Vec<TermRef>,
     /// Applicable requirements and decisions.
     pub requirements: Vec<NodeRef>,
+    /// Applicable compiled decisions.
+    pub decisions: Vec<NodeRef>,
     /// Affected architecture nodes.
     pub affected_architecture: Vec<NodeRef>,
     /// Repository paths Codex may change.
@@ -1043,10 +1045,14 @@ pub struct ActionPacket {
     pub forbidden_paths: Vec<String>,
     /// Required interfaces and invariants.
     pub required_interfaces: Vec<String>,
+    /// Invariants that must remain true.
+    pub invariants: Vec<String>,
     /// Explicit non-goals.
     pub non_goals: Vec<String>,
     /// Deterministic commands and acceptance tests.
     pub required_commands: Vec<String>,
+    /// Independent acceptance tests for the objective.
+    pub acceptance_tests: Vec<String>,
     /// Known non-blocking holes preserved for review.
     pub known_holes: Vec<String>,
     /// Finite execution bound; M6 does not execute it.

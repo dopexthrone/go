@@ -1,12 +1,12 @@
 //! Deterministic Markdown/TOML source parsing and canonical rendering.
 
 use blueprint_domain::{
-    ArchitectureKind, ArchitectureNode, ArchitectureRelationship, ArchitectureSnapshot,
-    DecisionKernel, DecisionPhrase, DerivationProvenance, EdgeId, GoalId, GoalSource, GoalStatus,
-    GraphEdge, GraphNode, GraphState, IdentifierError, InvalidationDirection, NodeId, NodeKind,
-    NodeRef, NodeStatus, OutcomeProofContract, ProjectSource, Relationship, RepositoryChangeCone,
-    RepositoryFact, RepositoryFactKind, RepositoryIndex, SemanticTerm, SourceHash, SourceRef,
-    TermId, TermRef, TermStatus, TermVersion,
+    ActionPacket, ArchitectureKind, ArchitectureNode, ArchitectureRelationship,
+    ArchitectureSnapshot, BuildObjective, DecisionKernel, DecisionPhrase, DerivationProvenance,
+    EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IdentifierError,
+    InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
+    ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
+    RepositoryIndex, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -691,6 +691,123 @@ pub fn read_architecture_snapshot(
         kind: "architecture snapshot JSON",
         message: error.to_string(),
     })
+}
+
+/// Writes one canonical build objective to the Git-backed action projection.
+pub fn write_build_objective(
+    root: &Path,
+    objective: &BuildObjective,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/actions");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join(format!(
+        "objective-{}.json",
+        objective.objective.id.as_str().replace('.', "-")
+    ));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads a Git-backed build objective by exact node identity.
+pub fn read_build_objective(
+    root: &Path,
+    objective_id: &str,
+) -> Result<BuildObjective, SourceError> {
+    let path = root
+        .join(".blueprint/actions")
+        .join(format!("objective-{}.json", objective_id.replace('.', "-")));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "build objective JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Writes one immutable action packet to the Git-backed action projection.
+pub fn write_action_packet(
+    root: &Path,
+    packet: &ActionPacket,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/actions");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join(format!(
+        "packet-{}.json",
+        packet.packet.id.as_str().replace('.', "-")
+    ));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads an immutable action packet by exact node identity.
+pub fn read_action_packet(root: &Path, packet_id: &str) -> Result<ActionPacket, SourceError> {
+    let path = root
+        .join(".blueprint/actions")
+        .join(format!("packet-{}.json", packet_id.replace('.', "-")));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "action packet JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes a build objective canonically with sorted reference vectors.
+pub fn canonical_build_objective_bytes(objective: &BuildObjective) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = objective.clone();
+    canonical.proof_obligations.sort();
+    canonical.decisions.sort();
+    canonical.architecture_change.sort();
+    canonical.dependency_closure.sort();
+    canonical.expected_repository_delta.sort();
+    canonical.completion_evidence.sort();
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "build objective JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Serializes an action packet canonically with sorted context vectors.
+pub fn canonical_action_packet_bytes(packet: &ActionPacket) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = packet.clone();
+    canonical.governing_terms.sort();
+    canonical.requirements.sort();
+    canonical.decisions.sort();
+    canonical.affected_architecture.sort();
+    canonical.allowed_paths.sort();
+    canonical.forbidden_paths.sort();
+    canonical.required_interfaces.sort();
+    canonical.invariants.sort();
+    canonical.non_goals.sort();
+    canonical.required_commands.sort();
+    canonical.acceptance_tests.sort();
+    canonical.known_holes.sort();
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "action packet JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// Extracts the deterministic, file-authoritative index of a Rust repository.
@@ -1548,15 +1665,19 @@ const fn invalidation_direction(value: InvalidationDirection) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        architecture_snapshot, canonical_architecture_snapshot_bytes,
+        architecture_snapshot, canonical_action_packet_bytes,
+        canonical_architecture_snapshot_bytes, canonical_build_objective_bytes,
         canonical_repository_index_bytes, load_repository_index, parse_goal, parse_graph_edge,
-        parse_graph_node, parse_term, read_architecture_snapshot, read_decision_kernel,
-        read_outcome_proof_contract, read_repository_index, render_goal, render_graph_edge,
-        render_graph_node, render_term, repository_change_cone, write_architecture_snapshot,
-        write_decision_kernel, write_outcome_proof_contract, write_repository_index,
+        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
+        read_build_objective, read_decision_kernel, read_outcome_proof_contract,
+        read_repository_index, render_goal, render_graph_edge, render_graph_node, render_term,
+        repository_change_cone, write_action_packet, write_architecture_snapshot,
+        write_build_objective, write_decision_kernel, write_outcome_proof_contract,
+        write_repository_index,
     };
     use blueprint_domain::{
-        ArchitectureKind, NodeId, NodeRef, OutcomeProofContract, RepositoryFactKind, SourceRef,
+        ActionPacket, ArchitectureKind, BuildObjective, NodeId, NodeRef, ObjectiveStatus,
+        OutcomeProofContract, RepositoryFactKind, Reversibility, SourceRef, TermId, TermRef,
         TermVersion,
     };
 
@@ -1773,6 +1894,67 @@ The evaluation explicitly tests the requirement.
             cone.unaffected_components
                 .iter()
                 .any(|member| member == "crates/example")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn action_contracts_round_trip_through_git_backed_projection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let objective = BuildObjective {
+            objective: node("blueprint.objective.source")?,
+            source_outcome: node("blueprint.outcome.source")?,
+            proof_obligations: vec![node("blueprint.obligation.source")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.source")?],
+            expected_repository_delta: vec!["crates/demo/src/lib.rs".to_owned()],
+            completion_evidence: vec!["cargo test -p demo".to_owned()],
+            reversibility: Reversibility::Reversible,
+            priority: "central".to_owned(),
+            risk: "bounded".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        let objective_bytes = canonical_build_objective_bytes(&objective)?;
+        write_build_objective(root.path(), &objective, &objective_bytes)?;
+        assert_eq!(
+            read_build_objective(root.path(), "blueprint.objective.source")?,
+            objective
+        );
+        let packet = ActionPacket {
+            packet: node("blueprint.packet.source")?,
+            objective: objective.objective.clone(),
+            governing_terms: vec![TermRef {
+                id: TermId::new("blueprint.action-packet")?,
+                version: TermVersion::new(1)?,
+            }],
+            requirements: objective.proof_obligations.clone(),
+            decisions: Vec::new(),
+            affected_architecture: Vec::new(),
+            allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
+            forbidden_paths: vec!["migrations".to_owned()],
+            required_interfaces: vec!["Demo::run".to_owned()],
+            invariants: vec!["No stale dependency".to_owned()],
+            non_goals: vec!["No execution".to_owned()],
+            required_commands: vec!["cargo test -p demo".to_owned()],
+            acceptance_tests: vec!["proof passes".to_owned()],
+            known_holes: Vec::new(),
+            execution_budget: "one bounded action".to_owned(),
+            reversibility: Reversibility::Reversible,
+            source_artifact_hash: "a".repeat(64),
+        };
+        let packet_bytes = canonical_action_packet_bytes(&packet)?;
+        write_action_packet(root.path(), &packet, &packet_bytes)?;
+        assert_eq!(
+            read_action_packet(root.path(), "blueprint.packet.source")?,
+            packet
         );
         Ok(())
     }
