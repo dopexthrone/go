@@ -260,19 +260,19 @@ Until explicitly activated, do not build generic support for other harnesses, di
 
 ## 17. Current active milestone
 
-Activate **M5 — Repository and architecture compiler**. M3 and M4 are sealed; all later milestones remain visible but inactive.
+Activate **M9 — Safe self-hosting**. M0–M8 are sealed; M10–M12 remain visible but inactive.
 
-Before implementing M7:
+Before implementing M9:
 
-1. compile M7 as a Blueprint goal;
+1. compile M9 as a Blueprint goal;
 2. identify every decision-bearing phrase;
-3. derive M7 proof obligations;
+3. derive M9 proof obligations;
 4. identify unresolved semantic terms;
 5. list architecture decisions M3 genuinely requires;
 6. produce bounded build objectives;
 7. execute only the first accepted objective;
-8. preserve M0–M6 reproduction;
-9. stop if M7 requires changing a sealed invariant.
+8. preserve M0–M8 reproduction;
+9. stop if M9 requires changing a sealed invariant.
 
 The first M9 implementation action is the smallest frozen-corpus and differential-compilation contract without self-promotion or protected-subsystem changes.
 
