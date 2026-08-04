@@ -1390,6 +1390,8 @@ pub struct WorkbenchProjection {
     pub loop_state: Option<BuildLoopState>,
     /// Canonical evidence for authority-gated workbench applications.
     pub application_evidence: Vec<WorkbenchApplicationEvidence>,
+    /// Retained typed proposal evaluation results, including rejections.
+    pub operation_results: Vec<WorkbenchOperationResult>,
     /// Lowercase SHA-256 of the canonical projection payload excluding hash.
     pub artifact_hash: String,
 }

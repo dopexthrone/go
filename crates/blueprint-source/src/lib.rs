@@ -1086,6 +1086,48 @@ pub fn read_workbench_operation_result(
     })
 }
 
+/// Reads every retained operation result in canonical filename order.
+pub fn read_all_workbench_operation_results(
+    root: &Path,
+) -> Result<Vec<WorkbenchOperationResult>, SourceError> {
+    let directory = root.join(".blueprint/workbench/operations");
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths = fs::read_dir(&directory)
+        .map_err(|source| SourceError::Io {
+            path: directory.clone(),
+            source,
+        })?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.path())
+                .map_err(|source| SourceError::Io {
+                    path: directory.clone(),
+                    source,
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    paths.sort();
+    paths
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| {
+            let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+                kind: "workbench operation JSON",
+                message: error.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Serializes an operation result with stable JSON and one trailing newline.
 pub fn canonical_workbench_operation_result_bytes(
     result: &WorkbenchOperationResult,
@@ -2313,19 +2355,19 @@ mod tests {
         canonical_workbench_application_evidence_bytes, canonical_workbench_operation_result_bytes,
         canonical_workbench_projection_bytes, load_repository_index, parse_goal, parse_graph_edge,
         parse_graph_node, parse_term, read_action_packet, read_all_workbench_application_evidence,
-        read_architecture_snapshot, read_build_loop_state, read_build_objective,
-        read_decision_kernel, read_differential_report, read_execution_record,
-        read_frozen_corpus_manifest, read_outcome_proof_contract, read_repository_index,
-        read_self_hosting_promotion, read_self_hosting_review, read_trusted_validator_artifact,
-        read_workbench_application_evidence, read_workbench_operation_result,
-        read_workbench_projection, render_goal, render_graph_edge, render_graph_node, render_term,
-        repository_change_cone, run_bounded_command, write_action_packet,
-        write_architecture_snapshot, write_build_loop_state, write_build_objective,
-        write_decision_kernel, write_differential_report, write_execution_record,
-        write_frozen_corpus_manifest, write_outcome_proof_contract, write_repository_index,
-        write_self_hosting_promotion, write_self_hosting_review, write_trusted_validator_artifact,
-        write_workbench_application_evidence, write_workbench_operation_result,
-        write_workbench_projection,
+        read_all_workbench_operation_results, read_architecture_snapshot, read_build_loop_state,
+        read_build_objective, read_decision_kernel, read_differential_report,
+        read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
+        read_repository_index, read_self_hosting_promotion, read_self_hosting_review,
+        read_trusted_validator_artifact, read_workbench_application_evidence,
+        read_workbench_operation_result, read_workbench_projection, render_goal, render_graph_edge,
+        render_graph_node, render_term, repository_change_cone, run_bounded_command,
+        write_action_packet, write_architecture_snapshot, write_build_loop_state,
+        write_build_objective, write_decision_kernel, write_differential_report,
+        write_execution_record, write_frozen_corpus_manifest, write_outcome_proof_contract,
+        write_repository_index, write_self_hosting_promotion, write_self_hosting_review,
+        write_trusted_validator_artifact, write_workbench_application_evidence,
+        write_workbench_operation_result, write_workbench_projection,
     };
     use blueprint_domain::{
         ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
@@ -2843,6 +2885,7 @@ The evaluation explicitly tests the requirement.
             graph: None,
             loop_state: None,
             application_evidence: Vec::new(),
+            operation_results: Vec::new(),
             artifact_hash: "a".repeat(64),
         };
         let bytes = canonical_workbench_projection_bytes(&projection)?;
@@ -2881,6 +2924,10 @@ The evaluation explicitly tests the requirement.
         assert_eq!(
             read_workbench_operation_result(root.path(), "blueprint.operation.rejected")?,
             result
+        );
+        assert_eq!(
+            read_all_workbench_operation_results(root.path())?,
+            vec![result]
         );
         assert!(bytes.ends_with(b"\n"));
         Ok(())

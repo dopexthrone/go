@@ -7,18 +7,18 @@ use blueprint_domain::{
 use blueprint_engine::{
     apply_workbench_mutation, canonical_artifact_bytes, canonical_graph_artifact_bytes,
     canonical_workbench_projection_bytes, compare_frozen_corpus, compile_graph, compile_project,
-    compile_trusted_validator_artifact, compile_workbench_projection_with_loop, dependency_cone,
-    invalidate_transitively, select_ready_objective, tests_for, unaffected_by,
+    compile_trusted_validator_artifact, compile_workbench_projection_with_operations,
+    dependency_cone, invalidate_transitively, select_ready_objective, tests_for, unaffected_by,
     validate_compilation_targets, validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
     SourceError, canonical_build_loop_state_bytes, canonical_differential_report_bytes,
     canonical_trusted_validator_artifact_bytes, canonical_workbench_application_evidence_bytes,
     initialize_project, load_graph, load_project, load_terms_dir,
-    read_all_workbench_application_evidence, read_build_loop_state, read_frozen_corpus_manifest,
-    write_build_loop_state, write_differential_report, write_goal,
-    write_trusted_validator_artifact, write_workbench_application_evidence,
-    write_workbench_projection,
+    read_all_workbench_application_evidence, read_all_workbench_operation_results,
+    read_build_loop_state, read_frozen_corpus_manifest, write_build_loop_state,
+    write_differential_report, write_goal, write_trusted_validator_artifact,
+    write_workbench_application_evidence, write_workbench_projection,
 };
 use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
 use clap::{Parser, Subcommand};
@@ -435,11 +435,13 @@ fn execute(cli: Cli) -> Result<(), CliError> {
                 None
             };
             let application_evidence = read_all_workbench_application_evidence(&cli.root)?;
-            let projection = compile_workbench_projection_with_loop(
+            let operation_results = read_all_workbench_operation_results(&cli.root)?;
+            let projection = compile_workbench_projection_with_operations(
                 load_project(&cli.root)?,
                 graph,
                 loop_state,
                 application_evidence,
+                operation_results,
                 env!("CARGO_PKG_VERSION"),
                 &active_milestone,
             )?;

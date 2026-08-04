@@ -546,7 +546,28 @@ pub fn compile_workbench_projection_with_loop(
     source: ProjectSource,
     graph: Option<GraphState>,
     loop_state: Option<BuildLoopState>,
+    application_evidence: Vec<WorkbenchApplicationEvidence>,
+    compiler_version: &str,
+    active_milestone: &str,
+) -> Result<WorkbenchProjection, EngineError> {
+    compile_workbench_projection_with_operations(
+        source,
+        graph,
+        loop_state,
+        application_evidence,
+        Vec::new(),
+        compiler_version,
+        active_milestone,
+    )
+}
+
+/// Compiles a workbench projection including retained proposal evaluations.
+pub fn compile_workbench_projection_with_operations(
+    source: ProjectSource,
+    graph: Option<GraphState>,
+    loop_state: Option<BuildLoopState>,
     mut application_evidence: Vec<WorkbenchApplicationEvidence>,
+    mut operation_results: Vec<WorkbenchOperationResult>,
     compiler_version: &str,
     active_milestone: &str,
 ) -> Result<WorkbenchProjection, EngineError> {
@@ -568,6 +589,7 @@ pub fn compile_workbench_projection_with_loop(
             .operation
             .cmp(&right.result.proposal.operation)
     });
+    operation_results.sort_by(|left, right| left.proposal.operation.cmp(&right.proposal.operation));
     let mut projection = WorkbenchProjection {
         schema_version: 1,
         compiler_version: compiler_version.to_owned(),
@@ -580,6 +602,7 @@ pub fn compile_workbench_projection_with_loop(
         graph: canonical_graph,
         loop_state,
         application_evidence,
+        operation_results,
         artifact_hash: String::new(),
     };
     for goal in &mut projection.source.goals {

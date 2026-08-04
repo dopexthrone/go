@@ -86,3 +86,9 @@ packetization, execution, and autonomous continuation.
 The projection now includes optional authoritative `BuildLoopState` and the
 canonically ordered application-evidence records. Missing loop state remains
 explicit; the projection never fabricates or becomes an alternate authority.
+
+## Next bounded objective: operation-result projection
+
+The projection also includes canonically ordered retained operation results,
+including rejected proposals. These records are evidence only; they do not
+authorize application or execution.
