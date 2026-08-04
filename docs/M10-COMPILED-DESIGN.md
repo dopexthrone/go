@@ -92,3 +92,7 @@ explicit; the projection never fabricates or becomes an alternate authority.
 The projection also includes canonically ordered retained operation results,
 including rejected proposals. These records are evidence only; they do not
 authorize application or execution.
+
+The M10 exit gate is compiled in `docs/M10-EXIT-AUDIT.md`; M10 remains active
+until that signed audit is accepted and M11 is separately compiled and
+activated.
