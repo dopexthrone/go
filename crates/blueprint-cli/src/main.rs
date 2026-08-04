@@ -8,8 +8,8 @@ use blueprint_engine::{
     apply_workbench_mutation, canonical_artifact_bytes, canonical_graph_artifact_bytes,
     canonical_workbench_projection_bytes, compare_frozen_corpus, compile_graph, compile_project,
     compile_trusted_validator_artifact, compile_workbench_projection, dependency_cone,
-    invalidate_transitively, tests_for, unaffected_by, validate_compilation_targets,
-    validate_frozen_corpus_manifest,
+    invalidate_transitively, select_ready_objective, tests_for, unaffected_by,
+    validate_compilation_targets, validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
     SourceError, canonical_build_loop_state_bytes, canonical_differential_report_bytes,
@@ -85,6 +85,8 @@ enum WorkbenchCommand {
         #[arg(long, default_value = "m10-operational-workbench")]
         active_milestone: String,
     },
+    /// Select one ready objective or report the authoritative stop reason.
+    Select,
     /// Apply one typed operation through the fixed BuildLoopState authority gate.
     Apply {
         /// Stable operation identity in `node.id@version` form.
@@ -436,6 +438,12 @@ fn execute(cli: Cli) -> Result<(), CliError> {
                 .map_err(|error| CliError::Serialization(error.to_string()))?;
             let path = write_workbench_projection(&cli.root, &bytes)?;
             write_line(&format!("wrote {}", path.display()))
+        }
+        Command::Workbench {
+            command: WorkbenchCommand::Select,
+        } => {
+            let state = read_build_loop_state(&cli.root)?;
+            write_json(&select_ready_objective(&state)?)
         }
         Command::Workbench {
             command:

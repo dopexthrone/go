@@ -72,3 +72,11 @@ path writes, later-milestone activation, UI, SQLite, or network integration.
 The operation is implemented by the pure `apply_workbench_mutation` engine
 transition and `blueprint workbench apply`, which writes only the fixed loop
 state and application-evidence paths after the gate passes.
+
+## Next bounded objective: authoritative loop selection
+
+The read-only `blueprint workbench select` operation evaluates the canonical
+`BuildLoopState` through the existing `select_ready_objective` engine function.
+It returns the highest-priority current ready objective or an explicit stop
+reason, and never writes authoritative state. Selection remains distinct from
+packetization, execution, and autonomous continuation.

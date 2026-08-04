@@ -210,6 +210,57 @@ fn workbench_apply_updates_only_after_hash_and_lifecycle_gate()
 }
 
 #[test]
+fn workbench_select_returns_highest_priority_ready_objective_without_writing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let init = blueprint(temp.path(), &["init"])?;
+    assert!(init.status.success());
+    let node = |id: &str| {
+        Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+            id: NodeId::new(id)?,
+            version: TermVersion::new(1)?,
+        })
+    };
+    let mut low = BuildObjective {
+        objective: node("blueprint.objective.low")?,
+        source_outcome: node("blueprint.outcome.low")?,
+        proof_obligations: Vec::new(),
+        decisions: Vec::new(),
+        architecture_change: Vec::new(),
+        dependency_closure: Vec::new(),
+        expected_repository_delta: Vec::new(),
+        completion_evidence: Vec::new(),
+        reversibility: Reversibility::Reversible,
+        priority: "1".to_owned(),
+        risk: "low".to_owned(),
+        status: ObjectiveStatus::Ready,
+    };
+    let mut high = low.clone();
+    high.objective = node("blueprint.objective.high")?;
+    high.priority = "9".to_owned();
+    low.status = ObjectiveStatus::Ready;
+    let state = BuildLoopState {
+        horizon: node("blueprint.horizon.select")?,
+        active_milestone: "m10-operational-workbench".to_owned(),
+        objectives: vec![low, high.clone()],
+        executions: Vec::new(),
+        stop_reason: None,
+    };
+    write_build_loop_state(temp.path(), &canonical_build_loop_state_bytes(&state)?)?;
+    let before = fs::read(temp.path().join(".blueprint/loop/state-v1.json"))?;
+    let selected = blueprint(temp.path(), &["workbench", "select"])?;
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    assert!(String::from_utf8(selected.stdout)?.contains("blueprint.objective.high"));
+    let after = fs::read(temp.path().join(".blueprint/loop/state-v1.json"))?;
+    assert_eq!(before, after);
+    Ok(())
+}
+
+#[test]
 fn graph_queries_and_stale_gate_are_observable() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let init = blueprint(temp.path(), &["init"])?;
