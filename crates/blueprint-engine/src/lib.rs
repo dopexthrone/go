@@ -2071,10 +2071,10 @@ mod tests {
         DecisionLifecycle, DecisionPhrase, DifferentialReport, EdgeId, FrozenCorpusManifest,
         GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
         GraphEdge, GraphNode, GraphState, InvalidationDirection, LoopDecision, LoopStopReason,
-        NodeId, NodeKind, NodeStatus, ObjectiveStatus, PassId, ProjectSource, PromotionDisposition,
-        Relationship, Reversibility, SelfHostingReview, SemanticCandidate, SemanticClosureClaim,
-        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
-        TermVersion,
+        NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId, ProjectSource,
+        PromotionDisposition, Relationship, Reversibility, SelfHostingReview, SemanticCandidate,
+        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
+        TermRef, TermStatus, TermVersion,
     };
     use sha2::Digest;
     use std::collections::BTreeSet;
@@ -3044,6 +3044,53 @@ mod tests {
         assert!(validate_self_hosting_review(&review).is_err());
         review.approval_evidence = Some("human approval record".to_owned());
         validate_self_hosting_review(&review)?;
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_corpus_covers_all_m9_artifact_categories_deterministically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let categories = [
+            (
+                "blueprint.artifact.semantic",
+                ".blueprint/compilations/goal.json",
+            ),
+            ("blueprint.artifact.graph", ".blueprint/graph/artifact.json"),
+            (
+                "blueprint.artifact.decision",
+                ".blueprint/decisions/kernel.json",
+            ),
+            (
+                "blueprint.artifact.action-packet",
+                ".blueprint/actions/packet.json",
+            ),
+            (
+                "blueprint.artifact.validator",
+                ".blueprint/validations/result.json",
+            ),
+        ];
+        let entries = categories
+            .iter()
+            .enumerate()
+            .map(|(index, (id, source))| {
+                Ok::<_, Box<dyn std::error::Error>>((
+                    NodeRef {
+                        id: NodeId::new(*id)?,
+                        version: TermVersion::new(1)?,
+                    },
+                    (*source).to_owned(),
+                    format!("trusted artifact {index}").into_bytes(),
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let manifest = build_frozen_corpus_manifest("blueprint-m8-v0.9.0", &entries)?;
+        assert_eq!(manifest.entries.len(), categories.len());
+        let candidate = entries
+            .iter()
+            .map(|(artifact, _, bytes)| (artifact.clone(), bytes.clone()))
+            .collect::<Vec<_>>();
+        let report = compare_frozen_corpus(&manifest, "blueprint-m9-candidate", &candidate);
+        assert!(report.eligible_for_review);
         Ok(())
     }
 }
