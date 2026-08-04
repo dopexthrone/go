@@ -11,14 +11,14 @@ approval, audit, recovery, and validation terms are registered and accepted.
 
 ## Current compilation
 
-Source: `.blueprint/goals/blueprint.goal.m11-tattoo-vertical-validation-v2.md`
+Source: `.blueprint/goals/blueprint.goal.m11-tattoo-vertical-validation-v3.md`
 
-Artifact: `.blueprint/compilations/blueprint.goal.m11-tattoo-vertical-validation-v2.json`
+Artifact: `.blueprint/compilations/blueprint.goal.m11-tattoo-vertical-validation-v3.json`
 
 SHA-256:
 
 ```text
-6dcf002b7078a2cb2114415b11b0099913b9887ef93ac2fd7f07785fbe8b52cf
+c2f88736a6dc1359823a9b75f6b46729a12bd9f29dc97b98f4b39b1e575ed055
 ```
 
 Readiness is `blocked_by_meaning`. Thirteen decision-bearing phrases remain
@@ -45,5 +45,12 @@ connector set remains open and replaceable; Square, Google products, Stripe,
 and Jotform are candidate services rather than implicit system truth. The
 compiler may discover questions and propose alternatives, while human studio
 policy remains authoritative.
+
+## Onboarding boundary
+
+Studio-specific connector, authority, identity, workflow, permission,
+approval, and validation choices enter through a versioned onboarding stage and
+policy overlay. Shared capability remains separate from studio policy and
+one-off exceptions. Unresolved policy is never hardwired into implementation.
 
 No M11 implementation objective is authorized while the remaining holes remain.
