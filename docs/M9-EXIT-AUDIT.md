@@ -10,7 +10,7 @@ active milestone until every row marked `remaining` has a stronger artifact.
 | Differential semantic/graph/invalidation/validator changes | Immutable hashes, exact category classification, changed-candidate path | contract proven; end-to-end corpus diff remaining |
 | Protected subsystem approval | Review validation and explicit human approval transition | proven |
 | Signed commit and release | v1.0.0 through v1.0.10 signed and verified | proven |
-| Rollback path | Pure `Promoted` to `RolledBack` transition with trusted rollback reference | state transition proven; operational rollback rehearsal remaining |
+| Rollback path | Pure `Promoted` to `RolledBack` transition plus `scripts/m9-rollback-proof.sh` isolated Git rehearsal | proven |
 | Old compiler validates the new M9 pass | M8 validates preserved M0/M1 behavior; candidate validates M9 lifecycle and CLI | end-to-end trusted-old validation remaining |
 
 The remaining work must materialize the historical category artifacts, run the
