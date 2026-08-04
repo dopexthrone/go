@@ -11,11 +11,10 @@ active milestone until every row marked `remaining` has a stronger artifact.
 | Protected subsystem approval | Review validation and explicit human approval transition | proven |
 | Signed commit and release | v1.0.0 through v1.0.12 signed and verified | proven |
 | Rollback path | Pure `Promoted` to `RolledBack` transition plus `scripts/m9-rollback-proof.sh` isolated Git rehearsal | proven |
-| Old compiler validates the new M9 pass | M8 validates preserved M0/M1 behavior; candidate validates M9 lifecycle and CLI | blocked by validator-boundary decision |
+| Old compiler validates the new M9 pass | M8 validates preserved M0/M1 behavior; M9 emits a version-independent validator artifact; promotion records bind its hash | trusted-old release-boundary proof remaining |
 
-The remaining work is governed by
-`docs/M9-TRUSTED-VALIDATOR-DECISION.md`. Until the staged, version-independent
-validator bridge is explicitly authorized, no implementation or M9 promotion
-may claim safe self-hosting. The fixed expected-artifact corpus and isolated
-rollback rehearsal are now present.
+The architecture decision is resolved by
+`docs/M9-TRUSTED-VALIDATOR-DECISION.md`. The remaining work is the trusted-old
+release-boundary proof using the emitted bridge artifact. The fixed
+expected-artifact corpus and isolated rollback rehearsal are present.
 No M10 capability is authorized by this audit.

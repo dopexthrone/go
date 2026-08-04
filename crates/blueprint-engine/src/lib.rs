@@ -10,7 +10,7 @@ use blueprint_domain::{
     OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
     PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingPromotion,
     SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
-    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -730,6 +730,114 @@ pub fn compare_frozen_corpus(
     }
 }
 
+/// Typed failures for the version-independent trusted-validator bridge.
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum TrustedValidatorError {
+    /// The bridge schema is not supported.
+    #[error("unsupported trusted validator schema version `{0}`")]
+    SchemaVersion(u32),
+    /// A required bridge field is empty.
+    #[error("trusted validator field `{0}` must not be empty")]
+    EmptyField(&'static str),
+    /// The report does not belong to the trusted manifest.
+    #[error("trusted validator compiler identities do not match")]
+    CompilerMismatch,
+    /// The bridge is bound to a different frozen manifest.
+    #[error("trusted validator manifest hash does not match")]
+    ManifestMismatch,
+    /// The canonical difference list is not ordered.
+    #[error("trusted validator differences are not canonical")]
+    NonCanonicalDifferences,
+    /// The artifact hash does not bind the canonical bridge payload.
+    #[error("trusted validator artifact hash does not match")]
+    ArtifactHashMismatch,
+    /// The frozen corpus itself is invalid.
+    #[error(transparent)]
+    Corpus(#[from] CorpusValidationError),
+    /// Canonical serialization failed.
+    #[error("trusted validator serialization failed")]
+    Serialization,
+}
+
+fn trusted_validator_hash(
+    artifact: &TrustedValidatorArtifact,
+) -> Result<String, TrustedValidatorError> {
+    let mut payload = artifact.clone();
+    payload.artifact_hash.clear();
+    payload
+        .differences
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let bytes = serde_json::to_vec(&payload).map_err(|_| TrustedValidatorError::Serialization)?;
+    Ok(lowercase_hex(&Sha256::digest(bytes)))
+}
+
+/// Compiles the stable validator artifact consumed by trusted M8-compatible
+/// tooling. Candidate output never changes the trusted manifest.
+pub fn compile_trusted_validator_artifact(
+    manifest: &FrozenCorpusManifest,
+    report: &DifferentialReport,
+) -> Result<TrustedValidatorArtifact, TrustedValidatorError> {
+    validate_frozen_corpus_manifest(manifest)?;
+    if report.trusted_compiler != manifest.trusted_compiler {
+        return Err(TrustedValidatorError::CompilerMismatch);
+    }
+    if manifest.manifest_hash.is_empty() {
+        return Err(TrustedValidatorError::EmptyField("manifest_hash"));
+    }
+    let mut artifact = TrustedValidatorArtifact {
+        schema_version: 1,
+        trusted_compiler: report.trusted_compiler.clone(),
+        candidate_compiler: report.candidate_compiler.clone(),
+        corpus_manifest_hash: manifest.manifest_hash.clone(),
+        differences: report.differences.clone(),
+        eligible_for_review: report.eligible_for_review,
+        artifact_hash: String::new(),
+    };
+    artifact
+        .differences
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    artifact.artifact_hash = trusted_validator_hash(&artifact)?;
+    validate_trusted_validator_artifact(manifest, &artifact)?;
+    Ok(artifact)
+}
+
+/// Validates a bridge artifact without consulting candidate compiler code.
+pub fn validate_trusted_validator_artifact(
+    manifest: &FrozenCorpusManifest,
+    artifact: &TrustedValidatorArtifact,
+) -> Result<(), TrustedValidatorError> {
+    validate_frozen_corpus_manifest(manifest)?;
+    if artifact.schema_version != 1 {
+        return Err(TrustedValidatorError::SchemaVersion(
+            artifact.schema_version,
+        ));
+    }
+    for (field, value) in [
+        ("trusted_compiler", &artifact.trusted_compiler),
+        ("candidate_compiler", &artifact.candidate_compiler),
+        ("corpus_manifest_hash", &artifact.corpus_manifest_hash),
+        ("artifact_hash", &artifact.artifact_hash),
+    ] {
+        if value.trim().is_empty() {
+            return Err(TrustedValidatorError::EmptyField(field));
+        }
+    }
+    if artifact.trusted_compiler != manifest.trusted_compiler
+        || artifact.corpus_manifest_hash != manifest.manifest_hash
+    {
+        return Err(TrustedValidatorError::ManifestMismatch);
+    }
+    let mut canonical = artifact.differences.clone();
+    canonical.sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    if canonical != artifact.differences {
+        return Err(TrustedValidatorError::NonCanonicalDifferences);
+    }
+    if trusted_validator_hash(artifact)? != artifact.artifact_hash {
+        return Err(TrustedValidatorError::ArtifactHashMismatch);
+    }
+    Ok(())
+}
+
 /// Typed validation failures for a frozen historical corpus manifest.
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum CorpusValidationError {
@@ -854,6 +962,9 @@ pub enum SelfHostingReviewError {
     /// Promotion evidence cannot be recorded before human approval.
     #[error("self-hosting review is not human-approved")]
     PromotionNotApproved,
+    /// Promotion evidence must name a valid trusted-validator artifact.
+    #[error("trusted-validator artifact hash is invalid")]
+    InvalidValidatorArtifactHash,
     /// Promotion can only be applied to a prepared record.
     #[error("self-hosting promotion is not prepared")]
     PromotionNotPrepared,
@@ -944,6 +1055,7 @@ pub fn record_self_hosting_promotion(
     review: SelfHostingReview,
     candidate_commit: String,
     release_tag: String,
+    validator_artifact_hash: String,
 ) -> Result<SelfHostingPromotion, SelfHostingReviewError> {
     validate_self_hosting_review(&review)?;
     if !matches!(
@@ -958,10 +1070,18 @@ pub fn record_self_hosting_promotion(
     if release_tag.trim().is_empty() {
         return Err(SelfHostingReviewError::EmptyField("release_tag"));
     }
+    if validator_artifact_hash.len() != 64
+        || !validator_artifact_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(SelfHostingReviewError::InvalidValidatorArtifactHash);
+    }
     Ok(SelfHostingPromotion {
         review,
         candidate_commit,
         release_tag,
+        validator_artifact_hash,
         status: blueprint_domain::PromotionStatus::Prepared,
     })
 }
@@ -2172,12 +2292,13 @@ mod tests {
         canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
         canonical_outcome_proof_bytes, compare_frozen_corpus, compile_action_packet,
         compile_chair_rental_decision, compile_goal_proposal, compile_graph,
-        compile_outcome_proof_contract, compile_project, dependency_cone,
-        dependent_goals_for_obligation, invalidate_transitively, lowercase_hex,
+        compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
+        dependency_cone, dependent_goals_for_obligation, invalidate_transitively, lowercase_hex,
         promote_self_hosting_promotion, record_self_hosting_promotion,
         rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
         validate_build_objective, validate_compilation_targets, validate_decision_kernel,
         validate_frozen_corpus_manifest, validate_self_hosting_review,
+        validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
@@ -3062,6 +3183,28 @@ mod tests {
     }
 
     #[test]
+    fn trusted_validator_bridge_binds_manifest_and_report() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let artifact = NodeRef {
+            id: NodeId::new("blueprint.artifact.bridge")?,
+            version: TermVersion::new(1)?,
+        };
+        let bytes = b"bridge fixture".to_vec();
+        let manifest = build_frozen_corpus_manifest(
+            "blueprint-m8-v0.9.0",
+            &[(artifact.clone(), "bridge.json".to_owned(), bytes.clone())],
+        )?;
+        let report = compare_frozen_corpus(&manifest, "candidate-bridge", &[(artifact, bytes)]);
+        let validator = compile_trusted_validator_artifact(&manifest, &report)?;
+        assert!(validator.eligible_for_review);
+        validate_trusted_validator_artifact(&manifest, &validator)?;
+        let mut tampered = validator;
+        tampered.artifact_hash = "f".repeat(64);
+        assert!(validate_trusted_validator_artifact(&manifest, &tampered).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn frozen_corpus_validation_binds_manifest_and_rejects_extra_output()
     -> Result<(), Box<dyn std::error::Error>> {
         let artifact = blueprint_domain::NodeRef {
@@ -3395,6 +3538,7 @@ mod tests {
             approved,
             "candidate-commit-sha".to_owned(),
             "blueprint-m9-v1.0.7".to_owned(),
+            "b".repeat(64),
         )?;
         assert_eq!(
             promotion.status,

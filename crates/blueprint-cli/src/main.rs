@@ -5,12 +5,13 @@ use blueprint_domain::{
 };
 use blueprint_engine::{
     canonical_artifact_bytes, canonical_graph_artifact_bytes, compare_frozen_corpus, compile_graph,
-    compile_project, dependency_cone, invalidate_transitively, tests_for, unaffected_by,
-    validate_compilation_targets, validate_frozen_corpus_manifest,
+    compile_project, compile_trusted_validator_artifact, dependency_cone, invalidate_transitively,
+    tests_for, unaffected_by, validate_compilation_targets, validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
-    SourceError, canonical_differential_report_bytes, initialize_project, load_graph, load_project,
-    load_terms_dir, read_frozen_corpus_manifest, write_differential_report, write_goal,
+    SourceError, canonical_differential_report_bytes, canonical_trusted_validator_artifact_bytes,
+    initialize_project, load_graph, load_project, load_terms_dir, read_frozen_corpus_manifest,
+    write_differential_report, write_goal, write_trusted_validator_artifact,
 };
 use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
 use clap::{Parser, Subcommand};
@@ -152,6 +153,9 @@ enum SelfHostCommand {
         /// Persist the canonical report under `.blueprint/differential`.
         #[arg(long)]
         persist: bool,
+        /// Emit the version-independent trusted-validator bridge artifact.
+        #[arg(long)]
+        bridge: bool,
     },
 }
 
@@ -165,6 +169,8 @@ enum CliError {
     Engine(#[from] blueprint_engine::EngineError),
     #[error(transparent)]
     Corpus(#[from] blueprint_engine::CorpusValidationError),
+    #[error(transparent)]
+    TrustedValidator(#[from] blueprint_engine::TrustedValidatorError),
     #[error(transparent)]
     Identifier(#[from] blueprint_domain::IdentifierError),
     #[error(transparent)]
@@ -329,6 +335,7 @@ fn execute(cli: Cli) -> Result<(), CliError> {
                     candidate_root,
                     candidate_compiler,
                     persist,
+                    bridge,
                 },
         } => {
             let manifest = read_frozen_corpus_manifest(&cli.root)?;
@@ -352,11 +359,20 @@ fn execute(cli: Cli) -> Result<(), CliError> {
                 candidate_entries.push((entry.artifact.clone(), bytes));
             }
             let report = compare_frozen_corpus(&manifest, &candidate_compiler, &candidate_entries);
-            let bytes = canonical_differential_report_bytes(&report)?;
-            if persist {
-                write_differential_report(&cli.root, &report, &bytes)?;
+            if bridge {
+                let artifact = compile_trusted_validator_artifact(&manifest, &report)?;
+                let bytes = canonical_trusted_validator_artifact_bytes(&artifact)?;
+                if persist {
+                    write_trusted_validator_artifact(&cli.root, &artifact, &bytes)?;
+                }
+                write_bytes(&bytes)
+            } else {
+                let bytes = canonical_differential_report_bytes(&report)?;
+                if persist {
+                    write_differential_report(&cli.root, &report, &bytes)?;
+                }
+                write_bytes(&bytes)
             }
-            write_bytes(&bytes)
         }
     }
 }

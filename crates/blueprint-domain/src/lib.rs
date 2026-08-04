@@ -1249,6 +1249,26 @@ pub struct DifferentialReport {
     pub eligible_for_review: bool,
 }
 
+/// Version-independent validator artifact consumed by the trusted compiler
+/// bridge before a candidate may enter human promotion review.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TrustedValidatorArtifact {
+    /// Stable bridge schema version independent of compiler package versions.
+    pub schema_version: u32,
+    /// Trusted compiler identity that owns the frozen expectations.
+    pub trusted_compiler: String,
+    /// Candidate compiler identity being evaluated.
+    pub candidate_compiler: String,
+    /// Canonical frozen-corpus manifest digest.
+    pub corpus_manifest_hash: String,
+    /// Classified differences from the trusted comparison.
+    pub differences: Vec<DifferentialDifference>,
+    /// Whether the trusted bridge permits human review.
+    pub eligible_for_review: bool,
+    /// SHA-256 binding of all fields except this field.
+    pub artifact_hash: String,
+}
+
 /// Human-controlled disposition for a candidate compiler promotion.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum PromotionDisposition {
@@ -1301,6 +1321,8 @@ pub struct SelfHostingPromotion {
     pub candidate_commit: String,
     /// Signed release tag selected for release.
     pub release_tag: String,
+    /// Hash of the version-independent validator artifact accepted by the bridge.
+    pub validator_artifact_hash: String,
     /// Current promotion lifecycle state.
     pub status: PromotionStatus,
 }

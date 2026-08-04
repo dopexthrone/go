@@ -4,7 +4,8 @@ use std::process::Command;
 use blueprint_domain::{NodeId, NodeRef, TermVersion};
 use blueprint_engine::build_frozen_corpus_manifest;
 use blueprint_source::{
-    canonical_frozen_corpus_manifest_bytes, read_differential_report, write_frozen_corpus_manifest,
+    canonical_frozen_corpus_manifest_bytes, read_differential_report,
+    read_trusted_validator_artifact, write_frozen_corpus_manifest,
 };
 
 #[test]
@@ -187,6 +188,23 @@ fn self_host_verify_compares_and_persists_frozen_corpus_evidence()
     assert!(String::from_utf8(first.stdout)?.contains("\"eligible_for_review\":true"));
     let report = read_differential_report(trusted.path(), "candidate-compiler")?;
     assert!(report.eligible_for_review);
+
+    let bridge = blueprint(
+        trusted.path(),
+        &[
+            "self-host",
+            "verify",
+            "--candidate-root",
+            candidate.path().to_str().ok_or("candidate path")?,
+            "--candidate-compiler",
+            "candidate-compiler",
+            "--bridge",
+            "--persist",
+        ],
+    )?;
+    assert!(bridge.status.success());
+    assert!(String::from_utf8(bridge.stdout)?.contains("\"artifact_hash\":"));
+    assert!(read_trusted_validator_artifact(trusted.path())?.eligible_for_review);
 
     fs::write(candidate.path().join(source), b"changed artifact\n")?;
     let second = blueprint(

@@ -8,7 +8,7 @@ use blueprint_domain::{
     InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
     ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
     RepositoryIndex, SelfHostingPromotion, SelfHostingReview, SemanticTerm, SourceHash, SourceRef,
-    TermId, TermRef, TermStatus, TermVersion,
+    TermId, TermRef, TermStatus, TermVersion, TrustedValidatorArtifact,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1105,6 +1105,56 @@ pub fn canonical_differential_report_bytes(
     Ok(bytes)
 }
 
+/// Writes the version-independent trusted-validator bridge artifact.
+pub fn write_trusted_validator_artifact(
+    root: &Path,
+    _artifact: &TrustedValidatorArtifact,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/self-hosting");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join("validator-v1.json");
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads the trusted-validator bridge artifact.
+pub fn read_trusted_validator_artifact(
+    root: &Path,
+) -> Result<TrustedValidatorArtifact, SourceError> {
+    let path = root.join(".blueprint/self-hosting/validator-v1.json");
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "trusted validator JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes the bridge artifact with canonical difference ordering.
+pub fn canonical_trusted_validator_artifact_bytes(
+    artifact: &TrustedValidatorArtifact,
+) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = artifact.clone();
+    canonical
+        .differences
+        .sort_by(|left, right| left.artifact.cmp(&right.artifact));
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "trusted validator JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 /// Writes an immutable self-hosting review to Git-backed promotion evidence.
 pub fn write_self_hosting_review(
     root: &Path,
@@ -2077,17 +2127,18 @@ mod tests {
         canonical_build_objective_bytes, canonical_differential_report_bytes,
         canonical_execution_record_bytes, canonical_frozen_corpus_manifest_bytes,
         canonical_repository_index_bytes, canonical_self_hosting_promotion_bytes,
-        canonical_self_hosting_review_bytes, load_repository_index, parse_goal, parse_graph_edge,
-        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
-        read_build_loop_state, read_build_objective, read_decision_kernel,
-        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
-        read_outcome_proof_contract, read_repository_index, read_self_hosting_promotion,
-        read_self_hosting_review, render_goal, render_graph_edge, render_graph_node, render_term,
-        repository_change_cone, run_bounded_command, write_action_packet,
+        canonical_self_hosting_review_bytes, canonical_trusted_validator_artifact_bytes,
+        load_repository_index, parse_goal, parse_graph_edge, parse_graph_node, parse_term,
+        read_action_packet, read_architecture_snapshot, read_build_loop_state,
+        read_build_objective, read_decision_kernel, read_differential_report,
+        read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
+        read_repository_index, read_self_hosting_promotion, read_self_hosting_review,
+        read_trusted_validator_artifact, render_goal, render_graph_edge, render_graph_node,
+        render_term, repository_change_cone, run_bounded_command, write_action_packet,
         write_architecture_snapshot, write_build_loop_state, write_build_objective,
         write_decision_kernel, write_differential_report, write_execution_record,
         write_frozen_corpus_manifest, write_outcome_proof_contract, write_repository_index,
-        write_self_hosting_promotion, write_self_hosting_review,
+        write_self_hosting_promotion, write_self_hosting_review, write_trusted_validator_artifact,
     };
     use blueprint_domain::{
         ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
@@ -2095,7 +2146,7 @@ mod tests {
         FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
         PromotionDisposition, PromotionStatus, RepositoryFactKind, Reversibility,
         SelfHostingPromotion, SelfHostingReview, SourceRef, TermId, TermRef, TermVersion,
-        ValidationResult,
+        TrustedValidatorArtifact, ValidationResult,
     };
 
     const TERM: &str = r#"+++
@@ -2557,6 +2608,7 @@ The evaluation explicitly tests the requirement.
             review,
             candidate_commit: "candidate/commit".to_owned(),
             release_tag: "blueprint-m9-v1.0.8".to_owned(),
+            validator_artifact_hash: "b".repeat(64),
             status: PromotionStatus::RolledBack,
         };
         let bytes = canonical_self_hosting_promotion_bytes(&promotion)?;
@@ -2565,6 +2617,26 @@ The evaluation explicitly tests the requirement.
             read_self_hosting_promotion(root.path(), "candidate/commit")?,
             promotion
         );
+        assert!(bytes.ends_with(b"\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_validator_artifact_round_trips_as_version_independent_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let artifact = TrustedValidatorArtifact {
+            schema_version: 1,
+            trusted_compiler: "blueprint-m8-v0.9.0".to_owned(),
+            candidate_compiler: "candidate/bridge".to_owned(),
+            corpus_manifest_hash: "a".repeat(64),
+            differences: Vec::new(),
+            eligible_for_review: true,
+            artifact_hash: "b".repeat(64),
+        };
+        let bytes = canonical_trusted_validator_artifact_bytes(&artifact)?;
+        write_trusted_validator_artifact(root.path(), &artifact, &bytes)?;
+        assert_eq!(read_trusted_validator_artifact(root.path())?, artifact);
         assert!(bytes.ends_with(b"\n"));
         Ok(())
     }

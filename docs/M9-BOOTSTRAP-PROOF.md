@@ -98,6 +98,11 @@ artifacts, emits the canonical differential report, and optionally persists it
 under `.blueprint/differential/`. Its integration proof covers both an
 eligible byte-identical candidate and a changed candidate requiring review.
 
+With `--bridge`, the same command emits the version-independent
+`TrustedValidatorArtifact` under `.blueprint/self-hosting/validator-v1.json`.
+The artifact binds its own hash to the trusted manifest and differential
+classification; promotion records retain that validator-artifact hash.
+
 The isolated `scripts/m9-rollback-proof.sh` rehearsal creates trusted and
 candidate commits, checks out the candidate, then restores the exact trusted
 commit recorded as the rollback reference. It verifies that candidate-only
