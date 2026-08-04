@@ -3208,6 +3208,51 @@ mod tests {
     }
 
     #[test]
+    fn every_frozen_category_mutation_is_reported_and_blocks_review()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let categories = [
+            ("source", ".blueprint/goals/goal.md"),
+            ("goal", ".blueprint/compilations/goal.json"),
+            ("graph", ".blueprint/graph/artifact.json"),
+            ("decision", ".blueprint/decisions/kernel.json"),
+            ("action-packet", ".blueprint/actions/packet.json"),
+            ("validator", ".blueprint/validations/result.json"),
+        ];
+        let entries = categories
+            .iter()
+            .enumerate()
+            .map(|(index, (category, source))| {
+                Ok::<_, Box<dyn std::error::Error>>((
+                    NodeRef {
+                        id: NodeId::new(format!("blueprint.artifact.{category}"))?,
+                        version: TermVersion::new(1)?,
+                    },
+                    (*source).to_owned(),
+                    format!("trusted {category} artifact {index}").into_bytes(),
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let manifest = build_frozen_corpus_manifest("trusted", &entries)?;
+        let baseline = entries
+            .iter()
+            .map(|(artifact, _, bytes)| (artifact.clone(), bytes.clone()))
+            .collect::<Vec<_>>();
+        for (index, (artifact, _, _)) in entries.iter().enumerate() {
+            let mut candidate = baseline.clone();
+            candidate[index].1.push(b'!');
+            let report = compare_frozen_corpus(&manifest, "candidate", &candidate);
+            assert!(!report.eligible_for_review);
+            assert_eq!(report.differences.len(), 1);
+            assert_eq!(&report.differences[0].artifact, artifact);
+            assert_eq!(
+                report.differences[0].classification,
+                "output_difference_requires_review"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn self_hosting_promotion_requires_explicit_human_transition()
     -> Result<(), Box<dyn std::error::Error>> {
         let review = SelfHostingReview {

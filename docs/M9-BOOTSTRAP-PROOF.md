@@ -64,6 +64,11 @@ outputs. The manifest remains immutable: candidate output cannot rewrite the
 trusted hashes, and extra, duplicate, missing, or changed artifacts make the
 differential report ineligible for promotion.
 
+The engine test `every_frozen_category_mutation_is_reported_and_blocks_review`
+mutates each category independently and verifies that exactly that artifact is
+classified as `output_difference_requires_review` while the report becomes
+ineligible.
+
 ## Promotion and rollback evidence
 
 An eligible differential report still remains `ReviewRequired`. The explicit
