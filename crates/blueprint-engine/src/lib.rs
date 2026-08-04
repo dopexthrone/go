@@ -11,8 +11,8 @@ use blueprint_domain::{
     PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingPromotion,
     SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
     SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
-    WorkbenchMutation, WorkbenchMutationProposal, WorkbenchOperationDisposition,
-    WorkbenchOperationResult, WorkbenchProjection,
+    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
+    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -620,6 +620,130 @@ pub fn evaluate_workbench_mutation(
         disposition,
         reason,
     }
+}
+
+/// Canonical hash of the authoritative persistent-loop state used as the
+/// application precondition.
+pub fn build_loop_state_hash(state: &BuildLoopState) -> Result<String, EngineError> {
+    let mut canonical = state.clone();
+    canonical
+        .objectives
+        .sort_by(|left, right| left.objective.cmp(&right.objective));
+    canonical
+        .executions
+        .sort_by(|left, right| left.execution.cmp(&right.execution));
+    let bytes = serde_json::to_vec(&canonical)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    Ok(lowercase_hex(&Sha256::digest(bytes)))
+}
+
+/// Applies one accepted M10 transition purely and returns explicit evidence.
+///
+/// No filesystem write occurs here. Callers may persist the returned state only
+/// when `Some` is returned; every rejected branch returns `None` and a stable
+/// reason, preserving the caller's authoritative bytes.
+pub fn apply_workbench_mutation(
+    state: &BuildLoopState,
+    proposal: WorkbenchMutationProposal,
+) -> Result<(Option<BuildLoopState>, WorkbenchApplicationEvidence), EngineError> {
+    let pre_state_hash = build_loop_state_hash(state)?;
+    let mut result = evaluate_workbench_mutation(proposal);
+    let authoritative_path = ".blueprint/loop/state-v1.json".to_owned();
+    if result.disposition == WorkbenchOperationDisposition::Accepted
+        && result.proposal.source_artifact_hash != pre_state_hash
+    {
+        result.disposition = WorkbenchOperationDisposition::Rejected;
+        result.reason =
+            Some("source_artifact_hash does not match current authoritative state".to_owned());
+    }
+    if result.disposition == WorkbenchOperationDisposition::Rejected {
+        return Ok((
+            None,
+            WorkbenchApplicationEvidence {
+                result,
+                pre_state_hash,
+                post_state_hash: None,
+                authoritative_path,
+            },
+        ));
+    }
+
+    let mut next = state.clone();
+    let transition_error = match &result.proposal.mutation {
+        WorkbenchMutation::SetActiveMilestone { milestone } => {
+            if result.proposal.target != state.horizon {
+                Some("target must equal the authoritative horizon".to_owned())
+            } else if !milestone.starts_with("m10-") {
+                Some("operation cannot activate a later milestone".to_owned())
+            } else {
+                next.active_milestone = milestone.clone();
+                None
+            }
+        }
+        WorkbenchMutation::SetObjectiveStatus { status } => {
+            let Some(objective) = next
+                .objectives
+                .iter_mut()
+                .find(|objective| objective.objective == result.proposal.target)
+            else {
+                return Ok(rejected_application(
+                    result,
+                    pre_state_hash,
+                    "target objective was not found",
+                ));
+            };
+            let allowed = matches!(
+                (objective.status, status),
+                (
+                    blueprint_domain::ObjectiveStatus::Ready,
+                    blueprint_domain::ObjectiveStatus::Packetized
+                ) | (
+                    blueprint_domain::ObjectiveStatus::Ready,
+                    blueprint_domain::ObjectiveStatus::Stale
+                ) | (
+                    blueprint_domain::ObjectiveStatus::Packetized,
+                    blueprint_domain::ObjectiveStatus::Stale
+                )
+            );
+            if !allowed {
+                Some("objective lifecycle transition is not permitted".to_owned())
+            } else {
+                objective.status = *status;
+                None
+            }
+        }
+    };
+    if let Some(reason) = transition_error {
+        return Ok(rejected_application(result, pre_state_hash, &reason));
+    }
+    let post_state_hash = build_loop_state_hash(&next)?;
+    Ok((
+        Some(next),
+        WorkbenchApplicationEvidence {
+            result,
+            pre_state_hash,
+            post_state_hash: Some(post_state_hash),
+            authoritative_path,
+        },
+    ))
+}
+
+fn rejected_application(
+    mut result: WorkbenchOperationResult,
+    pre_state_hash: String,
+    reason: &str,
+) -> (Option<BuildLoopState>, WorkbenchApplicationEvidence) {
+    result.disposition = WorkbenchOperationDisposition::Rejected;
+    result.reason = Some(reason.to_owned());
+    (
+        None,
+        WorkbenchApplicationEvidence {
+            result,
+            pre_state_hash,
+            post_state_hash: None,
+            authoritative_path: ".blueprint/loop/state-v1.json".to_owned(),
+        },
+    )
 }
 
 fn valid_lowercase_hash(value: &str) -> bool {
@@ -2396,11 +2520,12 @@ mod tests {
     use super::{
         ActionPacketInput, CompilationState, CompilerContext, CompilerPass, CompilerPipeline,
         EngineError, PassError, PassOutput, affected_architecture_nodes, answer_goal_question,
-        authorize_self_hosting_promotion, build_frozen_corpus_manifest,
-        canonical_action_packet_bytes, canonical_artifact_bytes, canonical_decision_kernel_bytes,
-        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
-        canonical_outcome_proof_bytes, canonical_workbench_projection_bytes, compare_frozen_corpus,
-        compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
+        apply_workbench_mutation, authorize_self_hosting_promotion, build_frozen_corpus_manifest,
+        build_loop_state_hash, canonical_action_packet_bytes, canonical_artifact_bytes,
+        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
+        canonical_graph_artifact_bytes, canonical_outcome_proof_bytes,
+        canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
+        compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
         compile_workbench_projection, dependency_cone, dependent_goals_for_obligation,
         evaluate_workbench_mutation, invalidate_transitively, lowercase_hex,
@@ -3393,6 +3518,70 @@ mod tests {
         assert_eq!(rejected.proposal, rejected_proposal);
         assert_eq!(operation.id.as_str(), "blueprint.operation.activate-m10");
         assert_eq!(target.id.as_str(), "blueprint.milestone.m10");
+        Ok(())
+    }
+
+    #[test]
+    fn authority_gate_applies_one_transition_and_rejects_stale_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let objective = BuildObjective {
+            objective: node("blueprint.objective.operation")?,
+            source_outcome: node("blueprint.outcome.operation")?,
+            proof_obligations: vec![node("blueprint.obligation.operation")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.operation")?],
+            expected_repository_delta: vec![".blueprint/loop/state-v1.json".to_owned()],
+            completion_evidence: vec!["application evidence is persisted".to_owned()],
+            reversibility: Reversibility::Reversible,
+            priority: "bounded".to_owned(),
+            risk: "low".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        let state = BuildLoopState {
+            horizon: node("blueprint.horizon.m10")?,
+            active_milestone: "m10-operation-contract".to_owned(),
+            objectives: vec![objective.clone()],
+            executions: Vec::new(),
+            stop_reason: None,
+        };
+        let proposal = WorkbenchMutationProposal {
+            schema_version: 1,
+            operation: node("blueprint.operation.packetize")?,
+            target: objective.objective.clone(),
+            mutation: WorkbenchMutation::SetObjectiveStatus {
+                status: ObjectiveStatus::Packetized,
+            },
+            source_artifact_hash: build_loop_state_hash(&state)?,
+            rationale: "packetize the accepted bounded objective".to_owned(),
+        };
+        let (applied, evidence) = apply_workbench_mutation(&state, proposal.clone())?;
+        let applied = applied.ok_or("accepted transition was not applied")?;
+        assert_eq!(applied.objectives[0].status, ObjectiveStatus::Packetized);
+        assert_eq!(
+            evidence.result.disposition,
+            WorkbenchOperationDisposition::Accepted
+        );
+        let post_state_hash = evidence
+            .post_state_hash
+            .as_deref()
+            .ok_or("accepted transition did not produce a post-state hash")?;
+        assert_ne!(evidence.pre_state_hash, post_state_hash);
+
+        let (stale_state, stale_evidence) = apply_workbench_mutation(&applied, proposal)?;
+        assert!(stale_state.is_none());
+        assert_eq!(
+            stale_evidence.result.reason.as_deref(),
+            Some("source_artifact_hash does not match current authoritative state")
+        );
+        assert!(stale_evidence.post_state_hash.is_none());
+        assert_eq!(applied.objectives[0].status, ObjectiveStatus::Packetized);
         Ok(())
     }
 

@@ -1,18 +1,22 @@
 //! Thin CLI adapter over deterministic Blueprint Compiler M0 operations.
 
 use blueprint_domain::{
-    DecisionPhrase, GoalId, GoalSource, GoalStatus, NodeId, NodeRef, TermId, TermRef, TermVersion,
+    DecisionPhrase, GoalId, GoalSource, GoalStatus, NodeId, NodeRef, ObjectiveStatus, TermId,
+    TermRef, TermVersion, WorkbenchMutation, WorkbenchMutationProposal,
 };
 use blueprint_engine::{
-    canonical_artifact_bytes, canonical_graph_artifact_bytes, canonical_workbench_projection_bytes,
-    compare_frozen_corpus, compile_graph, compile_project, compile_trusted_validator_artifact,
-    compile_workbench_projection, dependency_cone, invalidate_transitively, tests_for,
-    unaffected_by, validate_compilation_targets, validate_frozen_corpus_manifest,
+    apply_workbench_mutation, canonical_artifact_bytes, canonical_graph_artifact_bytes,
+    canonical_workbench_projection_bytes, compare_frozen_corpus, compile_graph, compile_project,
+    compile_trusted_validator_artifact, compile_workbench_projection, dependency_cone,
+    invalidate_transitively, tests_for, unaffected_by, validate_compilation_targets,
+    validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
-    SourceError, canonical_differential_report_bytes, canonical_trusted_validator_artifact_bytes,
-    initialize_project, load_graph, load_project, load_terms_dir, read_frozen_corpus_manifest,
-    write_differential_report, write_goal, write_trusted_validator_artifact,
+    SourceError, canonical_build_loop_state_bytes, canonical_differential_report_bytes,
+    canonical_trusted_validator_artifact_bytes, canonical_workbench_application_evidence_bytes,
+    initialize_project, load_graph, load_project, load_terms_dir, read_build_loop_state,
+    read_frozen_corpus_manifest, write_build_loop_state, write_differential_report, write_goal,
+    write_trusted_validator_artifact, write_workbench_application_evidence,
     write_workbench_projection,
 };
 use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
@@ -80,6 +84,27 @@ enum WorkbenchCommand {
         /// Active milestone shown in the projection.
         #[arg(long, default_value = "m10-operational-workbench")]
         active_milestone: String,
+    },
+    /// Apply one typed operation through the fixed BuildLoopState authority gate.
+    Apply {
+        /// Stable operation identity in `node.id@version` form.
+        #[arg(long)]
+        operation: String,
+        /// Exact target record in `node.id@version` form.
+        #[arg(long)]
+        target: String,
+        /// Expected canonical pre-state hash.
+        #[arg(long)]
+        expected_state_hash: String,
+        /// Transition to an M10 milestone.
+        #[arg(long)]
+        milestone: Option<String>,
+        /// Objective lifecycle status (`packetized` or `stale`).
+        #[arg(long)]
+        objective_status: Option<String>,
+        /// Human-readable rationale retained in evidence.
+        #[arg(long)]
+        rationale: String,
     },
 }
 
@@ -198,6 +223,8 @@ enum CliError {
     InvalidNodeReference(String),
     #[error("decision phrase must not be empty")]
     EmptyPhrase,
+    #[error("invalid workbench operation: {0}")]
+    InvalidOperation(String),
     #[error("compiled goal `{0}` was not found")]
     GoalNotFound(GoalId),
     #[error("output failed: {0}")]
@@ -410,6 +437,62 @@ fn execute(cli: Cli) -> Result<(), CliError> {
             let path = write_workbench_projection(&cli.root, &bytes)?;
             write_line(&format!("wrote {}", path.display()))
         }
+        Command::Workbench {
+            command:
+                WorkbenchCommand::Apply {
+                    operation,
+                    target,
+                    expected_state_hash,
+                    milestone,
+                    objective_status,
+                    rationale,
+                },
+        } => {
+            let mutation = match (milestone, objective_status) {
+                (Some(milestone), None) => WorkbenchMutation::SetActiveMilestone { milestone },
+                (None, Some(status)) => WorkbenchMutation::SetObjectiveStatus {
+                    status: parse_objective_status(&status)?,
+                },
+                (None, None) => {
+                    return Err(CliError::InvalidOperation(
+                        "one transition is required".to_owned(),
+                    ));
+                }
+                (Some(_), Some(_)) => {
+                    return Err(CliError::InvalidOperation(
+                        "transitions are mutually exclusive".to_owned(),
+                    ));
+                }
+            };
+            let proposal = WorkbenchMutationProposal {
+                schema_version: 1,
+                operation: parse_node_ref(&operation)?,
+                target: parse_node_ref(&target)?,
+                mutation,
+                source_artifact_hash: expected_state_hash,
+                rationale: required_cli_text(rationale, "rationale")?,
+            };
+            let state = read_build_loop_state(&cli.root)?;
+            let (next, evidence) = apply_workbench_mutation(&state, proposal)?;
+            let evidence_bytes = canonical_workbench_application_evidence_bytes(&evidence)
+                .map_err(|error| CliError::Serialization(error.to_string()))?;
+            write_workbench_application_evidence(&cli.root, &evidence, &evidence_bytes)?;
+            if let Some(next) = next {
+                let state_bytes = canonical_build_loop_state_bytes(&next)?;
+                write_build_loop_state(&cli.root, &state_bytes)?;
+            }
+            write_bytes(&evidence_bytes)
+        }
+    }
+}
+
+fn parse_objective_status(value: &str) -> Result<ObjectiveStatus, CliError> {
+    match value {
+        "packetized" => Ok(ObjectiveStatus::Packetized),
+        "stale" => Ok(ObjectiveStatus::Stale),
+        _ => Err(CliError::InvalidOperation(
+            "objective status must be `packetized` or `stale`".to_owned(),
+        )),
     }
 }
 

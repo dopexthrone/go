@@ -1440,6 +1440,19 @@ pub struct WorkbenchOperationResult {
     pub reason: Option<String>,
 }
 
+/// Canonical evidence for an authority-gated operation application attempt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkbenchApplicationEvidence {
+    /// Typed proposal disposition and stable rejection reason, if any.
+    pub result: WorkbenchOperationResult,
+    /// Canonical hash of the authoritative pre-state.
+    pub pre_state_hash: String,
+    /// Canonical hash of the applied post-state, absent when rejected.
+    pub post_state_hash: Option<String>,
+    /// Compiler-selected authoritative path whose bytes may change.
+    pub authoritative_path: String,
+}
+
 /// Stable graph-node identity.
 ///
 /// Node IDs use the same registered hierarchical grammar as semantic terms and

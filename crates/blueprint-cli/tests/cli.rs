@@ -1,11 +1,15 @@
 use std::fs;
 use std::process::Command;
 
-use blueprint_domain::{NodeId, NodeRef, TermVersion};
-use blueprint_engine::build_frozen_corpus_manifest;
+use blueprint_domain::{
+    BuildLoopState, BuildObjective, NodeId, NodeRef, ObjectiveStatus, Reversibility, TermVersion,
+};
+use blueprint_engine::{build_frozen_corpus_manifest, build_loop_state_hash};
 use blueprint_source::{
-    canonical_frozen_corpus_manifest_bytes, read_differential_report,
-    read_trusted_validator_artifact, read_workbench_projection, write_frozen_corpus_manifest,
+    canonical_build_loop_state_bytes, canonical_frozen_corpus_manifest_bytes,
+    read_build_loop_state, read_differential_report, read_trusted_validator_artifact,
+    read_workbench_application_evidence, read_workbench_projection, write_build_loop_state,
+    write_frozen_corpus_manifest,
 };
 
 #[test]
@@ -108,6 +112,100 @@ fn workbench_snapshot_is_deterministic_and_persists_authoritative_state()
     assert!(!projection.artifact_hash.is_empty());
     assert_eq!(projection.goal_compilations.len(), 1);
     assert_eq!(projection.goal_compilations[0].semantic_holes.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn workbench_apply_updates_only_after_hash_and_lifecycle_gate()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let init = blueprint(temp.path(), &["init"])?;
+    assert!(init.status.success());
+    let node = |id: &str| {
+        Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+            id: NodeId::new(id)?,
+            version: TermVersion::new(1)?,
+        })
+    };
+    let objective = BuildObjective {
+        objective: node("blueprint.objective.cli-apply")?,
+        source_outcome: node("blueprint.outcome.cli-apply")?,
+        proof_obligations: vec![node("blueprint.obligation.cli-apply")?],
+        decisions: Vec::new(),
+        architecture_change: Vec::new(),
+        dependency_closure: vec![node("blueprint.obligation.cli-apply")?],
+        expected_repository_delta: vec![".blueprint/loop/state-v1.json".to_owned()],
+        completion_evidence: vec!["application evidence".to_owned()],
+        reversibility: Reversibility::Reversible,
+        priority: "bounded".to_owned(),
+        risk: "low".to_owned(),
+        status: ObjectiveStatus::Ready,
+    };
+    let state = BuildLoopState {
+        horizon: node("blueprint.horizon.cli")?,
+        active_milestone: "m10-operation-contract".to_owned(),
+        objectives: vec![objective.clone()],
+        executions: Vec::new(),
+        stop_reason: None,
+    };
+    let state_bytes = canonical_build_loop_state_bytes(&state)?;
+    write_build_loop_state(temp.path(), &state_bytes)?;
+    let hash = build_loop_state_hash(&state)?;
+    let applied = blueprint(
+        temp.path(),
+        &[
+            "workbench",
+            "apply",
+            "--operation",
+            "blueprint.operation.cli-apply@1",
+            "--target",
+            "blueprint.objective.cli-apply@1",
+            "--expected-state-hash",
+            &hash,
+            "--objective-status",
+            "packetized",
+            "--rationale",
+            "packetize bounded objective",
+        ],
+    )?;
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let next = read_build_loop_state(temp.path())?;
+    assert_eq!(next.objectives[0].status, ObjectiveStatus::Packetized);
+    let evidence =
+        read_workbench_application_evidence(temp.path(), "blueprint.operation.cli-apply")?;
+    assert!(evidence.post_state_hash.is_some());
+
+    let stale = blueprint(
+        temp.path(),
+        &[
+            "workbench",
+            "apply",
+            "--operation",
+            "blueprint.operation.cli-stale@1",
+            "--target",
+            "blueprint.objective.cli-apply@1",
+            "--expected-state-hash",
+            &hash,
+            "--objective-status",
+            "stale",
+            "--rationale",
+            "stale proposal",
+        ],
+    )?;
+    assert!(stale.status.success());
+    let unchanged = read_build_loop_state(temp.path())?;
+    assert_eq!(unchanged, next);
+    let stale_evidence =
+        read_workbench_application_evidence(temp.path(), "blueprint.operation.cli-stale")?;
+    assert!(stale_evidence.post_state_hash.is_none());
+    assert_eq!(
+        stale_evidence.result.reason.as_deref(),
+        Some("source_artifact_hash does not match current authoritative state")
+    );
     Ok(())
 }
 

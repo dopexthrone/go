@@ -58,3 +58,17 @@ The contract is implemented as `WorkbenchMutationProposal`, typed mutation
 variants, `WorkbenchOperationResult`, pure engine evaluation, and Git-backed
 operation-result persistence. Accepted results are not execution authority;
 rejected results are retained as explicit evidence.
+
+## Next bounded objective: authority-gated application
+
+Source goal: `.blueprint/goals/blueprint.goal.m10-operation-application-v1.md`
+
+Use `BuildLoopState` as the existing authoritative record for one bounded
+transition. Validate the proposal against its canonical pre-state hash, apply
+only a typed lifecycle transition to an existing target, and persist operation
+evidence plus the loop state through fixed compiler-selected paths. No arbitrary
+path writes, later-milestone activation, UI, SQLite, or network integration.
+
+The operation is implemented by the pure `apply_workbench_mutation` engine
+transition and `blueprint workbench apply`, which writes only the fixed loop
+state and application-evidence paths after the gate passes.
