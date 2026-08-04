@@ -7,15 +7,16 @@ use blueprint_domain::{
 use blueprint_engine::{
     apply_workbench_mutation, canonical_artifact_bytes, canonical_graph_artifact_bytes,
     canonical_workbench_projection_bytes, compare_frozen_corpus, compile_graph, compile_project,
-    compile_trusted_validator_artifact, compile_workbench_projection, dependency_cone,
+    compile_trusted_validator_artifact, compile_workbench_projection_with_loop, dependency_cone,
     invalidate_transitively, select_ready_objective, tests_for, unaffected_by,
     validate_compilation_targets, validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
     SourceError, canonical_build_loop_state_bytes, canonical_differential_report_bytes,
     canonical_trusted_validator_artifact_bytes, canonical_workbench_application_evidence_bytes,
-    initialize_project, load_graph, load_project, load_terms_dir, read_build_loop_state,
-    read_frozen_corpus_manifest, write_build_loop_state, write_differential_report, write_goal,
+    initialize_project, load_graph, load_project, load_terms_dir,
+    read_all_workbench_application_evidence, read_build_loop_state, read_frozen_corpus_manifest,
+    write_build_loop_state, write_differential_report, write_goal,
     write_trusted_validator_artifact, write_workbench_application_evidence,
     write_workbench_projection,
 };
@@ -428,9 +429,17 @@ fn execute(cli: Cli) -> Result<(), CliError> {
             } else {
                 None
             };
-            let projection = compile_workbench_projection(
+            let loop_state = if cli.root.join(".blueprint/loop/state-v1.json").is_file() {
+                Some(read_build_loop_state(&cli.root)?)
+            } else {
+                None
+            };
+            let application_evidence = read_all_workbench_application_evidence(&cli.root)?;
+            let projection = compile_workbench_projection_with_loop(
                 load_project(&cli.root)?,
                 graph,
+                loop_state,
+                application_evidence,
                 env!("CARGO_PKG_VERSION"),
                 &active_milestone,
             )?;

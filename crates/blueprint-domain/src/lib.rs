@@ -1386,6 +1386,10 @@ pub struct WorkbenchProjection {
     pub goal_compilations: Vec<GoalCompilation>,
     /// Authoritative graph state, when the repository contains graph records.
     pub graph: Option<GraphState>,
+    /// Authoritative persistent-loop state, when initialized.
+    pub loop_state: Option<BuildLoopState>,
+    /// Canonical evidence for authority-gated workbench applications.
+    pub application_evidence: Vec<WorkbenchApplicationEvidence>,
     /// Lowercase SHA-256 of the canonical projection payload excluding hash.
     pub artifact_hash: String,
 }

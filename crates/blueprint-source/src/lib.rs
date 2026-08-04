@@ -1135,6 +1135,49 @@ pub fn read_workbench_application_evidence(
     })
 }
 
+/// Reads every application-evidence record in canonical filename order.
+/// Missing application evidence is represented as an empty collection.
+pub fn read_all_workbench_application_evidence(
+    root: &Path,
+) -> Result<Vec<WorkbenchApplicationEvidence>, SourceError> {
+    let directory = root.join(".blueprint/workbench/applications");
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths = fs::read_dir(&directory)
+        .map_err(|source| SourceError::Io {
+            path: directory.clone(),
+            source,
+        })?
+        .map(|entry| {
+            entry
+                .map(|entry| entry.path())
+                .map_err(|source| SourceError::Io {
+                    path: directory.clone(),
+                    source,
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    paths.sort();
+    paths
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| {
+            let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+                kind: "workbench application JSON",
+                message: error.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Serializes application evidence with one trailing newline.
 pub fn canonical_workbench_application_evidence_bytes(
     evidence: &WorkbenchApplicationEvidence,
@@ -2269,11 +2312,11 @@ mod tests {
         canonical_self_hosting_review_bytes, canonical_trusted_validator_artifact_bytes,
         canonical_workbench_application_evidence_bytes, canonical_workbench_operation_result_bytes,
         canonical_workbench_projection_bytes, load_repository_index, parse_goal, parse_graph_edge,
-        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
-        read_build_loop_state, read_build_objective, read_decision_kernel,
-        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
-        read_outcome_proof_contract, read_repository_index, read_self_hosting_promotion,
-        read_self_hosting_review, read_trusted_validator_artifact,
+        parse_graph_node, parse_term, read_action_packet, read_all_workbench_application_evidence,
+        read_architecture_snapshot, read_build_loop_state, read_build_objective,
+        read_decision_kernel, read_differential_report, read_execution_record,
+        read_frozen_corpus_manifest, read_outcome_proof_contract, read_repository_index,
+        read_self_hosting_promotion, read_self_hosting_review, read_trusted_validator_artifact,
         read_workbench_application_evidence, read_workbench_operation_result,
         read_workbench_projection, render_goal, render_graph_edge, render_graph_node, render_term,
         repository_change_cone, run_bounded_command, write_action_packet,
@@ -2798,6 +2841,8 @@ The evaluation explicitly tests the requirement.
             source: Default::default(),
             goal_compilations: Vec::new(),
             graph: None,
+            loop_state: None,
+            application_evidence: Vec::new(),
             artifact_hash: "a".repeat(64),
         };
         let bytes = canonical_workbench_projection_bytes(&projection)?;
@@ -2875,6 +2920,10 @@ The evaluation explicitly tests the requirement.
         assert_eq!(
             read_workbench_application_evidence(root.path(), "blueprint.operation.applied")?,
             evidence
+        );
+        assert_eq!(
+            read_all_workbench_application_evidence(root.path())?,
+            vec![evidence]
         );
         assert!(bytes.ends_with(b"\n"));
         Ok(())

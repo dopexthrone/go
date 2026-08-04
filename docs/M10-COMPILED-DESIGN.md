@@ -80,3 +80,9 @@ The read-only `blueprint workbench select` operation evaluates the canonical
 It returns the highest-priority current ready objective or an explicit stop
 reason, and never writes authoritative state. Selection remains distinct from
 packetization, execution, and autonomous continuation.
+
+## Next bounded objective: operational state projection
+
+The projection now includes optional authoritative `BuildLoopState` and the
+canonically ordered application-evidence records. Missing loop state remains
+explicit; the projection never fabricates or becomes an alternate authority.

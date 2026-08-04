@@ -530,6 +530,26 @@ pub fn compile_workbench_projection(
     compiler_version: &str,
     active_milestone: &str,
 ) -> Result<WorkbenchProjection, EngineError> {
+    compile_workbench_projection_with_loop(
+        source,
+        graph,
+        None,
+        Vec::new(),
+        compiler_version,
+        active_milestone,
+    )
+}
+
+/// Compiles a workbench projection including optional authoritative loop and
+/// authority-gated application evidence.
+pub fn compile_workbench_projection_with_loop(
+    source: ProjectSource,
+    graph: Option<GraphState>,
+    loop_state: Option<BuildLoopState>,
+    mut application_evidence: Vec<WorkbenchApplicationEvidence>,
+    compiler_version: &str,
+    active_milestone: &str,
+) -> Result<WorkbenchProjection, EngineError> {
     if active_milestone.trim().is_empty() {
         return Err(EngineError::InvalidLoopState {
             field: "active_milestone",
@@ -542,6 +562,12 @@ pub fn compile_workbench_projection(
         graph.nodes.sort();
         graph.edges.sort();
     }
+    application_evidence.sort_by(|left, right| {
+        left.result
+            .proposal
+            .operation
+            .cmp(&right.result.proposal.operation)
+    });
     let mut projection = WorkbenchProjection {
         schema_version: 1,
         compiler_version: compiler_version.to_owned(),
@@ -552,6 +578,8 @@ pub fn compile_workbench_projection(
         },
         goal_compilations: artifact.goals,
         graph: canonical_graph,
+        loop_state,
+        application_evidence,
         artifact_hash: String::new(),
     };
     for goal in &mut projection.source.goals {
@@ -2527,9 +2555,9 @@ mod tests {
         canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
         compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
-        compile_workbench_projection, dependency_cone, dependent_goals_for_obligation,
-        evaluate_workbench_mutation, invalidate_transitively, lowercase_hex,
-        promote_self_hosting_promotion, record_self_hosting_promotion,
+        compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
+        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_transitively,
+        lowercase_hex, promote_self_hosting_promotion, record_self_hosting_promotion,
         rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
         validate_build_objective, validate_compilation_targets, validate_decision_kernel,
         validate_frozen_corpus_manifest, validate_self_hosting_review,
@@ -3473,6 +3501,32 @@ mod tests {
                 |goal| goal.semantic_closure.closure_claim == SemanticClosureClaim::Provisional
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn workbench_projection_includes_optional_loop_state_deterministically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = BuildLoopState {
+            horizon: NodeRef {
+                id: NodeId::new("blueprint.horizon.projection")?,
+                version: TermVersion::new(1)?,
+            },
+            active_milestone: "m10-operational-workbench".to_owned(),
+            objectives: Vec::new(),
+            executions: Vec::new(),
+            stop_reason: Some(LoopStopReason::NoReadyObjective),
+        };
+        let projection = compile_workbench_projection_with_loop(
+            source(false)?,
+            None,
+            Some(state.clone()),
+            Vec::new(),
+            "1.1.4",
+            "m10-operational-workbench",
+        )?;
+        assert_eq!(projection.loop_state, Some(state));
+        assert!(projection.application_evidence.is_empty());
         Ok(())
     }
 
