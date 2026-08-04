@@ -4,14 +4,16 @@ use blueprint_domain::{
     DecisionPhrase, GoalId, GoalSource, GoalStatus, NodeId, NodeRef, TermId, TermRef, TermVersion,
 };
 use blueprint_engine::{
-    canonical_artifact_bytes, canonical_graph_artifact_bytes, compare_frozen_corpus, compile_graph,
-    compile_project, compile_trusted_validator_artifact, dependency_cone, invalidate_transitively,
-    tests_for, unaffected_by, validate_compilation_targets, validate_frozen_corpus_manifest,
+    canonical_artifact_bytes, canonical_graph_artifact_bytes, canonical_workbench_projection_bytes,
+    compare_frozen_corpus, compile_graph, compile_project, compile_trusted_validator_artifact,
+    compile_workbench_projection, dependency_cone, invalidate_transitively, tests_for,
+    unaffected_by, validate_compilation_targets, validate_frozen_corpus_manifest,
 };
 use blueprint_source::{
     SourceError, canonical_differential_report_bytes, canonical_trusted_validator_artifact_bytes,
     initialize_project, load_graph, load_project, load_terms_dir, read_frozen_corpus_manifest,
     write_differential_report, write_goal, write_trusted_validator_artifact,
+    write_workbench_projection,
 };
 use blueprint_validation::{ValidationError, validate_locked_terms, validate_registry};
 use clap::{Parser, Subcommand};
@@ -63,6 +65,21 @@ enum Command {
     SelfHost {
         #[command(subcommand)]
         command: SelfHostCommand,
+    },
+    /// Produce a deterministic read-only workbench projection.
+    Workbench {
+        #[command(subcommand)]
+        command: WorkbenchCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WorkbenchCommand {
+    /// Compile and persist the current authoritative projection.
+    Snapshot {
+        /// Active milestone shown in the projection.
+        #[arg(long, default_value = "m10-operational-workbench")]
+        active_milestone: String,
     },
 }
 
@@ -373,6 +390,25 @@ fn execute(cli: Cli) -> Result<(), CliError> {
                 }
                 write_bytes(&bytes)
             }
+        }
+        Command::Workbench {
+            command: WorkbenchCommand::Snapshot { active_milestone },
+        } => {
+            let graph = if cli.root.join(".blueprint/graph").is_dir() {
+                Some(load_graph(&cli.root)?)
+            } else {
+                None
+            };
+            let projection = compile_workbench_projection(
+                load_project(&cli.root)?,
+                graph,
+                env!("CARGO_PKG_VERSION"),
+                &active_milestone,
+            )?;
+            let bytes = canonical_workbench_projection_bytes(&projection)
+                .map_err(|error| CliError::Serialization(error.to_string()))?;
+            let path = write_workbench_projection(&cli.root, &bytes)?;
+            write_line(&format!("wrote {}", path.display()))
         }
     }
 }

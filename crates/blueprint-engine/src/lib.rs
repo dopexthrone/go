@@ -11,6 +11,7 @@ use blueprint_domain::{
     PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingPromotion,
     SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
     SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
+    WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -515,6 +516,68 @@ fn canonicalize_source(source: &mut ProjectSource) {
 /// Serializes an artifact as compact canonical JSON with one trailing newline.
 pub fn canonical_artifact_bytes(artifact: &CompilationArtifact) -> Result<Vec<u8>, EngineError> {
     let mut bytes = serde_json::to_vec(artifact)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Compiles a deterministic read-only M10 workbench projection from
+/// Git-backed semantic source and optional graph records.
+pub fn compile_workbench_projection(
+    source: ProjectSource,
+    graph: Option<GraphState>,
+    compiler_version: &str,
+    active_milestone: &str,
+) -> Result<WorkbenchProjection, EngineError> {
+    if active_milestone.trim().is_empty() {
+        return Err(EngineError::InvalidLoopState {
+            field: "active_milestone",
+        });
+    }
+    let source_records = source.clone();
+    let artifact = compile_project(source, compiler_version)?;
+    let mut canonical_graph = graph;
+    if let Some(graph) = &mut canonical_graph {
+        graph.nodes.sort();
+        graph.edges.sort();
+    }
+    let mut projection = WorkbenchProjection {
+        schema_version: 1,
+        compiler_version: compiler_version.to_owned(),
+        active_milestone: active_milestone.to_owned(),
+        source: ProjectSource {
+            terms: artifact.terms,
+            goals: source_records.goals,
+        },
+        goal_compilations: artifact.goals,
+        graph: canonical_graph,
+        artifact_hash: String::new(),
+    };
+    for goal in &mut projection.source.goals {
+        goal.governing_terms.sort();
+        goal.decision_phrases.sort_by(|left, right| {
+            (&left.phrase, &left.term, left.blocking).cmp(&(
+                &right.phrase,
+                &right.term,
+                right.blocking,
+            ))
+        });
+    }
+    projection
+        .source
+        .goals
+        .sort_by(|left, right| (&left.id, left.version).cmp(&(&right.id, right.version)));
+    let payload = serde_json::to_vec(&projection)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    projection.artifact_hash = lowercase_hex(&Sha256::digest(payload));
+    Ok(projection)
+}
+
+/// Serializes a workbench projection with a stable trailing newline.
+pub fn canonical_workbench_projection_bytes(
+    projection: &WorkbenchProjection,
+) -> Result<Vec<u8>, EngineError> {
+    let mut bytes = serde_json::to_vec(projection)
         .map_err(|error| EngineError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -2290,14 +2353,14 @@ mod tests {
         authorize_self_hosting_promotion, build_frozen_corpus_manifest,
         canonical_action_packet_bytes, canonical_artifact_bytes, canonical_decision_kernel_bytes,
         canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
-        canonical_outcome_proof_bytes, compare_frozen_corpus, compile_action_packet,
-        compile_chair_rental_decision, compile_goal_proposal, compile_graph,
+        canonical_outcome_proof_bytes, canonical_workbench_projection_bytes, compare_frozen_corpus,
+        compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
-        dependency_cone, dependent_goals_for_obligation, invalidate_transitively, lowercase_hex,
-        promote_self_hosting_promotion, record_self_hosting_promotion,
-        rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
-        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
-        validate_frozen_corpus_manifest, validate_self_hosting_review,
+        compile_workbench_projection, dependency_cone, dependent_goals_for_obligation,
+        invalidate_transitively, lowercase_hex, promote_self_hosting_promotion,
+        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
+        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel, validate_frozen_corpus_manifest, validate_self_hosting_review,
         validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
@@ -3201,6 +3264,42 @@ mod tests {
         let mut tampered = validator;
         tampered.artifact_hash = "f".repeat(64);
         assert!(validate_trusted_validator_artifact(&manifest, &tampered).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn workbench_projection_is_deterministic_and_preserves_provisional_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = source(false)?;
+        let graph_state = graph()?;
+        let first = compile_workbench_projection(
+            source.clone(),
+            Some(graph_state.clone()),
+            "1.0.14",
+            "m10-operational-workbench",
+        )?;
+        let mut reordered_source = source;
+        reordered_source.terms.reverse();
+        reordered_source.goals.reverse();
+        let mut reordered_graph = graph_state;
+        reordered_graph.nodes.reverse();
+        reordered_graph.edges.reverse();
+        let second = compile_workbench_projection(
+            reordered_source,
+            Some(reordered_graph),
+            "1.0.14",
+            "m10-operational-workbench",
+        )?;
+        assert_eq!(
+            canonical_workbench_projection_bytes(&first)?,
+            canonical_workbench_projection_bytes(&second)?
+        );
+        assert_eq!(first.artifact_hash, second.artifact_hash);
+        assert!(
+            first.goal_compilations.iter().all(
+                |goal| goal.semantic_closure.closure_claim == SemanticClosureClaim::Provisional
+            )
+        );
         Ok(())
     }
 

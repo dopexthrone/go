@@ -1367,6 +1367,29 @@ pub struct ProjectSource {
     pub goals: Vec<GoalSource>,
 }
 
+/// Deterministic, read-only projection of Git-backed compiler state for M10.
+///
+/// Optional graph state is retained as `None` when no graph source exists;
+/// absence is therefore visible rather than fabricated. Goal compilations
+/// preserve provisional semantic closure and readiness exactly as compiled.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkbenchProjection {
+    /// Projection schema version independent of presentation clients.
+    pub schema_version: u32,
+    /// Compiler version used to form this projection.
+    pub compiler_version: String,
+    /// Explicitly selected active milestone.
+    pub active_milestone: String,
+    /// Authoritative semantic and goal source records.
+    pub source: ProjectSource,
+    /// Deterministic goal compilations derived from the source.
+    pub goal_compilations: Vec<GoalCompilation>,
+    /// Authoritative graph state, when the repository contains graph records.
+    pub graph: Option<GraphState>,
+    /// Lowercase SHA-256 of the canonical projection payload excluding hash.
+    pub artifact_hash: String,
+}
+
 /// Stable graph-node identity.
 ///
 /// Node IDs use the same registered hierarchical grammar as semantic terms and

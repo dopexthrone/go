@@ -5,7 +5,7 @@ use blueprint_domain::{NodeId, NodeRef, TermVersion};
 use blueprint_engine::build_frozen_corpus_manifest;
 use blueprint_source::{
     canonical_frozen_corpus_manifest_bytes, read_differential_report,
-    read_trusted_validator_artifact, write_frozen_corpus_manifest,
+    read_trusted_validator_artifact, read_workbench_projection, write_frozen_corpus_manifest,
 };
 
 #[test]
@@ -81,6 +81,33 @@ fn repository_compile_is_byte_for_byte_deterministic() -> Result<(), Box<dyn std
     assert!(output.contains(
         "\"semantic_closure\":{\"detected_holes\":0,\"inventory_status\":\"incomplete\",\"closure_claim\":\"provisional\"}"
     ));
+    Ok(())
+}
+
+#[test]
+fn workbench_snapshot_is_deterministic_and_persists_authoritative_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let init = blueprint(temp.path(), &["init"])?;
+    assert!(init.status.success());
+    fs::write(
+        temp.path().join(".blueprint/terms/semantic-term-v1.md"),
+        term_source(),
+    )?;
+    fs::write(
+        temp.path().join(".blueprint/goals/demo-v1.md"),
+        goal_source(),
+    )?;
+    let first = blueprint(temp.path(), &["workbench", "snapshot"])?;
+    let second = blueprint(temp.path(), &["workbench", "snapshot"])?;
+    assert!(first.status.success());
+    assert!(second.status.success());
+    let projection = read_workbench_projection(temp.path())?;
+    assert_eq!(projection.active_milestone, "m10-operational-workbench");
+    assert_eq!(first.stdout, second.stdout);
+    assert!(!projection.artifact_hash.is_empty());
+    assert_eq!(projection.goal_compilations.len(), 1);
+    assert_eq!(projection.goal_compilations[0].semantic_holes.len(), 0);
     Ok(())
 }
 

@@ -8,7 +8,7 @@ use blueprint_domain::{
     InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
     ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
     RepositoryIndex, SelfHostingPromotion, SelfHostingReview, SemanticTerm, SourceHash, SourceRef,
-    TermId, TermRef, TermStatus, TermVersion, TrustedValidatorArtifact,
+    TermId, TermRef, TermStatus, TermVersion, TrustedValidatorArtifact, WorkbenchProjection,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1002,6 +1002,46 @@ pub fn canonical_build_loop_state_bytes(state: &BuildLoopState) -> Result<Vec<u8
         .sort_by(|left, right| left.execution.cmp(&right.execution));
     let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
         kind: "persistent loop JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Writes the canonical read-only M10 workbench projection.
+pub fn write_workbench_projection(root: &Path, bytes: &[u8]) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/workbench");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join("projection-v1.json");
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads the Git-backed M10 workbench projection.
+pub fn read_workbench_projection(root: &Path) -> Result<WorkbenchProjection, SourceError> {
+    let path = root.join(".blueprint/workbench/projection-v1.json");
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "workbench projection JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes a workbench projection using its already validated canonical form.
+pub fn canonical_workbench_projection_bytes(
+    projection: &WorkbenchProjection,
+) -> Result<Vec<u8>, SourceError> {
+    let mut bytes = serde_json::to_vec(projection).map_err(|error| SourceError::InvalidToml {
+        kind: "workbench projection",
         message: error.to_string(),
     })?;
     bytes.push(b'\n');
@@ -2128,17 +2168,18 @@ mod tests {
         canonical_execution_record_bytes, canonical_frozen_corpus_manifest_bytes,
         canonical_repository_index_bytes, canonical_self_hosting_promotion_bytes,
         canonical_self_hosting_review_bytes, canonical_trusted_validator_artifact_bytes,
-        load_repository_index, parse_goal, parse_graph_edge, parse_graph_node, parse_term,
-        read_action_packet, read_architecture_snapshot, read_build_loop_state,
-        read_build_objective, read_decision_kernel, read_differential_report,
-        read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
-        read_repository_index, read_self_hosting_promotion, read_self_hosting_review,
-        read_trusted_validator_artifact, render_goal, render_graph_edge, render_graph_node,
-        render_term, repository_change_cone, run_bounded_command, write_action_packet,
-        write_architecture_snapshot, write_build_loop_state, write_build_objective,
-        write_decision_kernel, write_differential_report, write_execution_record,
-        write_frozen_corpus_manifest, write_outcome_proof_contract, write_repository_index,
-        write_self_hosting_promotion, write_self_hosting_review, write_trusted_validator_artifact,
+        canonical_workbench_projection_bytes, load_repository_index, parse_goal, parse_graph_edge,
+        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
+        read_build_loop_state, read_build_objective, read_decision_kernel,
+        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
+        read_outcome_proof_contract, read_repository_index, read_self_hosting_promotion,
+        read_self_hosting_review, read_trusted_validator_artifact, read_workbench_projection,
+        render_goal, render_graph_edge, render_graph_node, render_term, repository_change_cone,
+        run_bounded_command, write_action_packet, write_architecture_snapshot,
+        write_build_loop_state, write_build_objective, write_decision_kernel,
+        write_differential_report, write_execution_record, write_frozen_corpus_manifest,
+        write_outcome_proof_contract, write_repository_index, write_self_hosting_promotion,
+        write_self_hosting_review, write_trusted_validator_artifact, write_workbench_projection,
     };
     use blueprint_domain::{
         ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
@@ -2146,7 +2187,7 @@ mod tests {
         FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
         PromotionDisposition, PromotionStatus, RepositoryFactKind, Reversibility,
         SelfHostingPromotion, SelfHostingReview, SourceRef, TermId, TermRef, TermVersion,
-        TrustedValidatorArtifact, ValidationResult,
+        TrustedValidatorArtifact, ValidationResult, WorkbenchProjection,
     };
 
     const TERM: &str = r#"+++
@@ -2637,6 +2678,26 @@ The evaluation explicitly tests the requirement.
         let bytes = canonical_trusted_validator_artifact_bytes(&artifact)?;
         write_trusted_validator_artifact(root.path(), &artifact, &bytes)?;
         assert_eq!(read_trusted_validator_artifact(root.path())?, artifact);
+        assert!(bytes.ends_with(b"\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn workbench_projection_round_trips_as_git_backed_read_only_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let projection = WorkbenchProjection {
+            schema_version: 1,
+            compiler_version: "1.0.14".to_owned(),
+            active_milestone: "m10-operational-workbench".to_owned(),
+            source: Default::default(),
+            goal_compilations: Vec::new(),
+            graph: None,
+            artifact_hash: "a".repeat(64),
+        };
+        let bytes = canonical_workbench_projection_bytes(&projection)?;
+        write_workbench_projection(root.path(), &bytes)?;
+        assert_eq!(read_workbench_projection(root.path())?, projection);
         assert!(bytes.ends_with(b"\n"));
         Ok(())
     }
