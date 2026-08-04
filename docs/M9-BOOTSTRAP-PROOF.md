@@ -31,3 +31,16 @@ were hashed with SHA-256.
 This proves trusted-version differential compatibility for the exercised M0
 and M1 corpus. It does not yet prove autonomous compiler promotion, protected
 subsystem authorization, or the complete M9 historical corpus categories.
+
+## Negative differential path
+
+A temporary candidate compiler changed only the frozen M0 compiler identity
+from `0.1.0` to `0.1.1`. Against the same signed M8 source tree:
+
+| Artifact | Trusted M8 | Changed candidate | Result |
+|---|---|---|---|
+| M0 semantic compile | `085d35031c88ed4d2f102189ba468ea10110aac8b467f72b02bdd4fe1e2b02f1` | `4c71bfc7760a06bb33c203887ae2711dfaaf7a4f0370d67cdb1addc7dbd3ab70` | difference detected |
+
+The temporary candidate was not committed or promoted. This proves the
+differential gate has an observable negative path as well as the identical
+output path.
