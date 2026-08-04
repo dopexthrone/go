@@ -3,10 +3,11 @@
 use blueprint_domain::{
     ActionPacket, ArchitectureKind, ArchitectureNode, ArchitectureRelationship,
     ArchitectureSnapshot, BuildObjective, DecisionKernel, DecisionPhrase, DerivationProvenance,
-    EdgeId, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IdentifierError,
-    InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
-    ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
-    RepositoryIndex, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+    EdgeId, ExecutionRecord, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
+    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
+    OutcomeProofContract, ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact,
+    RepositoryFactKind, RepositoryIndex, SemanticTerm, SourceHash, SourceRef, TermId, TermRef,
+    TermStatus, TermVersion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -14,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use thiserror::Error;
 
 /// M0 source-format failures with file context supplied by directory loaders.
@@ -66,6 +68,14 @@ pub enum SourceError {
     /// A graph identity, path, or derived digest violated a domain invariant.
     #[error(transparent)]
     Identifier(#[from] IdentifierError),
+    /// A bounded Git or validation command failed at the execution boundary.
+    #[error("execution command `{command}` failed: {message}")]
+    Command {
+        /// Command text captured for the execution record.
+        command: String,
+        /// Exit or process failure detail.
+        message: String,
+    },
     /// A discovered graph source was not beneath the selected repository root.
     #[error("graph source `{path}` is outside repository root `{root}`")]
     SourceOutsideRoot {
@@ -808,6 +818,148 @@ pub fn canonical_action_packet_bytes(packet: &ActionPacket) -> Result<Vec<u8>, S
     })?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Writes one immutable execution record to the Git-backed execution projection.
+pub fn write_execution_record(
+    root: &Path,
+    record: &ExecutionRecord,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/executions");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join(format!(
+        "{}.json",
+        record.execution.id.as_str().replace('.', "-")
+    ));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads an execution record by exact execution identity.
+pub fn read_execution_record(
+    root: &Path,
+    execution_id: &str,
+) -> Result<ExecutionRecord, SourceError> {
+    let path = root
+        .join(".blueprint/executions")
+        .join(format!("{}.json", execution_id.replace('.', "-")));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "execution record JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes an execution record canonically for deterministic validation.
+pub fn canonical_execution_record_bytes(record: &ExecutionRecord) -> Result<Vec<u8>, SourceError> {
+    let mut canonical = record.clone();
+    canonical.allowed_paths.sort();
+    canonical.commands.sort();
+    canonical.validations.sort_by(|left, right| {
+        (
+            &left.validator,
+            &left.obligation,
+            left.passed,
+            &left.evidence,
+        )
+            .cmp(&(
+                &right.validator,
+                &right.obligation,
+                right.passed,
+                &right.evidence,
+            ))
+    });
+    let mut bytes = serde_json::to_vec(&canonical).map_err(|error| SourceError::InvalidToml {
+        kind: "execution record JSON",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Creates an isolated detached worktree from a known baseline commit.
+pub fn prepare_isolated_worktree(
+    repository: &Path,
+    baseline_commit: &str,
+    worktree: &Path,
+) -> Result<(), SourceError> {
+    if baseline_commit.trim().is_empty() {
+        return Err(SourceError::MissingRequired {
+            field: "baseline commit",
+        });
+    }
+    let command = format!(
+        "git -C {} worktree add --detach {} {}",
+        repository.display(),
+        worktree.display(),
+        baseline_commit
+    );
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .arg("worktree")
+        .arg("add")
+        .arg("--detach")
+        .arg(worktree)
+        .arg(baseline_commit)
+        .output()
+        .map_err(|error| SourceError::Command {
+            command: command.clone(),
+            message: error.to_string(),
+        })?;
+    if !output.status.success() {
+        return Err(SourceError::Command {
+            command,
+            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Runs one allow-listed, non-shell command inside an isolated worktree.
+pub fn run_bounded_command(worktree: &Path, command: &str) -> Result<String, SourceError> {
+    let parts = command.split_whitespace().collect::<Vec<_>>();
+    let Some(program) = parts.first().copied() else {
+        return Err(SourceError::MissingRequired {
+            field: "bounded command",
+        });
+    };
+    if !matches!(program, "cargo" | "git" | "rustc" | "rustfmt") {
+        return Err(SourceError::Command {
+            command: command.to_owned(),
+            message: "program is not allow-listed".to_owned(),
+        });
+    }
+    let output = Command::new(program)
+        .args(&parts[1..])
+        .current_dir(worktree)
+        .output()
+        .map_err(|error| SourceError::Command {
+            command: command.to_owned(),
+            message: error.to_string(),
+        })?;
+    let captured = format!(
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !output.status.success() {
+        return Err(SourceError::Command {
+            command: command.to_owned(),
+            message: captured,
+        });
+    }
+    Ok(captured)
 }
 
 /// Extracts the deterministic, file-authoritative index of a Rust repository.
@@ -1667,18 +1819,19 @@ mod tests {
     use super::{
         architecture_snapshot, canonical_action_packet_bytes,
         canonical_architecture_snapshot_bytes, canonical_build_objective_bytes,
-        canonical_repository_index_bytes, load_repository_index, parse_goal, parse_graph_edge,
-        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
-        read_build_objective, read_decision_kernel, read_outcome_proof_contract,
-        read_repository_index, render_goal, render_graph_edge, render_graph_node, render_term,
-        repository_change_cone, write_action_packet, write_architecture_snapshot,
-        write_build_objective, write_decision_kernel, write_outcome_proof_contract,
-        write_repository_index,
+        canonical_execution_record_bytes, canonical_repository_index_bytes, load_repository_index,
+        parse_goal, parse_graph_edge, parse_graph_node, parse_term, read_action_packet,
+        read_architecture_snapshot, read_build_objective, read_decision_kernel,
+        read_execution_record, read_outcome_proof_contract, read_repository_index, render_goal,
+        render_graph_edge, render_graph_node, render_term, repository_change_cone,
+        run_bounded_command, write_action_packet, write_architecture_snapshot,
+        write_build_objective, write_decision_kernel, write_execution_record,
+        write_outcome_proof_contract, write_repository_index,
     };
     use blueprint_domain::{
-        ActionPacket, ArchitectureKind, BuildObjective, NodeId, NodeRef, ObjectiveStatus,
-        OutcomeProofContract, RepositoryFactKind, Reversibility, SourceRef, TermId, TermRef,
-        TermVersion,
+        ActionPacket, ArchitectureKind, BuildObjective, ExecutionRecord, ExecutionStatus, NodeId,
+        NodeRef, ObjectiveStatus, OutcomeProofContract, RepositoryFactKind, Reversibility,
+        SourceRef, TermId, TermRef, TermVersion, ValidationResult,
     };
 
     const TERM: &str = r#"+++
@@ -1956,6 +2109,53 @@ The evaluation explicitly tests the requirement.
             read_action_packet(root.path(), "blueprint.packet.source")?,
             packet
         );
+        Ok(())
+    }
+
+    #[test]
+    fn execution_record_round_trips_with_deterministic_validation_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let execution = ExecutionRecord {
+            execution: NodeRef {
+                id: NodeId::new("blueprint.execution.demo")?,
+                version: TermVersion::new(1)?,
+            },
+            packet: NodeRef {
+                id: NodeId::new("blueprint.packet.demo")?,
+                version: TermVersion::new(1)?,
+            },
+            baseline_commit: "a".repeat(40),
+            worktree: "/tmp/blueprint-worktree".to_owned(),
+            configuration: "deterministic-test".to_owned(),
+            allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
+            commands: vec!["cargo test -p demo".to_owned()],
+            candidate_commit: Some("b".repeat(40)),
+            validations: vec![ValidationResult {
+                validator: "compile".to_owned(),
+                obligation: "candidate compiles".to_owned(),
+                passed: true,
+                evidence: "exit 0".to_owned(),
+            }],
+            status: ExecutionStatus::Accepted,
+            failure_class: None,
+        };
+        let bytes = canonical_execution_record_bytes(&execution)?;
+        write_execution_record(root.path(), &execution, &bytes)?;
+        assert_eq!(
+            read_execution_record(root.path(), "blueprint.execution.demo")?,
+            execution
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_execution_rejects_non_allowlisted_programs() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let output = run_bounded_command(root.path(), "cargo --version")?;
+        assert!(output.contains("cargo"));
+        assert!(run_bounded_command(root.path(), "sh -c true").is_err());
         Ok(())
     }
 }

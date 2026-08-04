@@ -262,19 +262,19 @@ Until explicitly activated, do not build generic support for other harnesses, di
 
 Activate **M5 — Repository and architecture compiler**. M3 and M4 are sealed; all later milestones remain visible but inactive.
 
-Before implementing M6:
+Before implementing M7:
 
-1. compile M6 as a Blueprint goal;
+1. compile M7 as a Blueprint goal;
 2. identify every decision-bearing phrase;
-3. derive M6 proof obligations;
+3. derive M7 proof obligations;
 4. identify unresolved semantic terms;
 5. list architecture decisions M3 genuinely requires;
 6. produce bounded build objectives;
 7. execute only the first accepted objective;
-8. preserve M0–M5 reproduction;
-9. stop if M6 requires changing a sealed invariant.
+8. preserve M0–M6 reproduction;
+9. stop if M7 requires changing a sealed invariant.
 
-The first M6 implementation action is the smallest action that adds typed build-objective and action-packet contracts without execution, repository mutation, SQLite, or model clients.
+The first M7 implementation action is the smallest action that adds an immutable execution record and independent validation contract without autonomous continuation or production deployment.
 
 ## Native `/goal` and Blueprint `$goal`
 

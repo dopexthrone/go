@@ -1063,6 +1063,92 @@ pub struct ActionPacket {
     pub source_artifact_hash: String,
 }
 
+/// Lifecycle of one isolated action-packet execution.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStatus {
+    /// Packet is ready for an isolated run.
+    Prepared,
+    /// Codex or the bounded executor is running.
+    Running,
+    /// A candidate commit was produced.
+    CandidateProduced,
+    /// Independent validators are evaluating the candidate.
+    Validating,
+    /// All applicable validators accepted the candidate.
+    Accepted,
+    /// Candidate failed validation.
+    Rejected,
+    /// A bounded repair objective is required.
+    RepairRequired,
+    /// Domain input is required before continuation.
+    DomainInputRequired,
+    /// Architecture authorization is required.
+    ArchitectureDecisionRequired,
+    /// Security approval is required.
+    SecurityApprovalRequired,
+}
+
+/// Defect class recorded before any repair or retry.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureClass {
+    /// Semantic term or hole compilation defect.
+    SemanticCompilation,
+    /// Dependency or stale-cone defect.
+    DependencyClosure,
+    /// Compiled decision defect.
+    Decision,
+    /// Architecture consequence defect.
+    Architecture,
+    /// Action-packet contract defect.
+    ActionPacket,
+    /// Candidate implementation defect.
+    CodexImplementation,
+    /// Independent validator defect.
+    Validator,
+}
+
+/// One independent validator outcome for an execution candidate.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ValidationResult {
+    /// Stable validator identity.
+    pub validator: String,
+    /// Obligation or contract checked.
+    pub obligation: String,
+    /// Whether the check passed.
+    pub passed: bool,
+    /// Deterministic evidence or failure output.
+    pub evidence: String,
+}
+
+/// Immutable account of one isolated action-packet run.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ExecutionRecord {
+    /// Stable execution identity.
+    pub execution: NodeRef,
+    /// Packet executed.
+    pub packet: NodeRef,
+    /// Known baseline commit.
+    pub baseline_commit: String,
+    /// Isolated Git worktree path.
+    pub worktree: String,
+    /// Recorded executor configuration.
+    pub configuration: String,
+    /// Bounded allowed paths copied from the packet.
+    pub allowed_paths: Vec<String>,
+    /// Captured commands and results.
+    pub commands: Vec<String>,
+    /// Candidate commit, if one was produced.
+    pub candidate_commit: Option<String>,
+    /// Deterministic validation outcomes.
+    pub validations: Vec<ValidationResult>,
+    /// Explicit lifecycle state.
+    pub status: ExecutionStatus,
+    /// Failure classification, when rejected or escalated.
+    pub failure_class: Option<FailureClass>,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {

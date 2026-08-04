@@ -1,7 +1,8 @@
 //! Deterministic semantic-source, graph, and accepted-baseline validation.
 
 use blueprint_domain::{
-    EdgeId, GoalSource, GraphState, NodeRef, SemanticTerm, TermId, TermRef, TermStatus, TermVersion,
+    EdgeId, ExecutionRecord, ExecutionStatus, GoalSource, GraphState, NodeRef, SemanticTerm,
+    TermId, TermRef, TermStatus, TermVersion,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -120,6 +121,57 @@ pub enum ValidationError {
         /// Canonically ordered nodes that remained after acyclic elimination.
         nodes: Vec<NodeRef>,
     },
+    /// An execution record omitted a required immutable field.
+    #[error("execution record `{execution}` has empty required field `{field}`")]
+    EmptyExecutionField {
+        /// Execution identity.
+        execution: NodeRef,
+        /// Missing field.
+        field: &'static str,
+    },
+    /// An accepted execution did not provide complete passing validation.
+    #[error("execution record `{0}` cannot be accepted without passing validations")]
+    AcceptedWithoutPassingValidation(NodeRef),
+    /// A terminal rejection or escalation omitted a failure classification.
+    #[error("execution record `{0}` requires a failure classification")]
+    MissingFailureClassification(NodeRef),
+}
+
+/// Validates immutable execution-record completeness and acceptance authority.
+pub fn validate_execution_record(record: &ExecutionRecord) -> Result<(), ValidationError> {
+    for (field, value) in [
+        ("baseline_commit", record.baseline_commit.as_str()),
+        ("worktree", record.worktree.as_str()),
+        ("configuration", record.configuration.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Err(ValidationError::EmptyExecutionField {
+                execution: record.execution.clone(),
+                field,
+            });
+        }
+    }
+    if record.status == ExecutionStatus::Accepted
+        && (record.validations.is_empty() || record.validations.iter().any(|result| !result.passed))
+    {
+        return Err(ValidationError::AcceptedWithoutPassingValidation(
+            record.execution.clone(),
+        ));
+    }
+    if matches!(
+        record.status,
+        ExecutionStatus::Rejected
+            | ExecutionStatus::RepairRequired
+            | ExecutionStatus::DomainInputRequired
+            | ExecutionStatus::ArchitectureDecisionRequired
+            | ExecutionStatus::SecurityApprovalRequired
+    ) && record.failure_class.is_none()
+    {
+        return Err(ValidationError::MissingFailureClassification(
+            record.execution.clone(),
+        ));
+    }
+    Ok(())
 }
 
 /// Validates required fields, set semantics, and unique term identities.
@@ -392,9 +444,12 @@ fn canonical_term(term: &SemanticTerm) -> SemanticTerm {
 
 #[cfg(test)]
 mod tests {
-    use super::{ValidationError, validate_graph, validate_locked_terms, validate_registry};
+    use super::{
+        ValidationError, validate_execution_record, validate_graph, validate_locked_terms,
+        validate_registry,
+    };
     use blueprint_domain::{
-        EdgeId, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind,
+        EdgeId, GraphEdge, GraphNode, GraphState, InvalidationDirection, NodeId, NodeKind, NodeRef,
         NodeStatus, Relationship, SemanticTerm, SourceHash, SourceRef, TermId, TermStatus,
         TermVersion,
     };
@@ -535,6 +590,44 @@ mod tests {
             edges: vec![forward, informational],
         };
         assert_eq!(validate_graph(&graph), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn execution_acceptance_requires_all_validations_and_rejection_class()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let execution = blueprint_domain::ExecutionRecord {
+            execution: NodeRef {
+                id: NodeId::new("blueprint.execution.validation")?,
+                version: TermVersion::new(1)?,
+            },
+            packet: NodeRef {
+                id: NodeId::new("blueprint.packet.validation")?,
+                version: TermVersion::new(1)?,
+            },
+            baseline_commit: "a".repeat(40),
+            worktree: "/tmp/worktree".to_owned(),
+            configuration: "test".to_owned(),
+            allowed_paths: vec!["src/lib.rs".to_owned()],
+            commands: vec!["cargo test".to_owned()],
+            candidate_commit: Some("b".repeat(40)),
+            validations: vec![blueprint_domain::ValidationResult {
+                validator: "compile".to_owned(),
+                obligation: "compile".to_owned(),
+                passed: false,
+                evidence: "exit 1".to_owned(),
+            }],
+            status: blueprint_domain::ExecutionStatus::Accepted,
+            failure_class: None,
+        };
+        assert!(matches!(
+            validate_execution_record(&execution),
+            Err(ValidationError::AcceptedWithoutPassingValidation(_))
+        ));
+        let mut rejected = execution;
+        rejected.status = blueprint_domain::ExecutionStatus::Rejected;
+        rejected.failure_class = Some(blueprint_domain::FailureClass::Validator);
+        assert_eq!(validate_execution_record(&rejected), Ok(()));
         Ok(())
     }
 }
