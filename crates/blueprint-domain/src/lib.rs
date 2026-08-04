@@ -1390,6 +1390,56 @@ pub struct WorkbenchProjection {
     pub artifact_hash: String,
 }
 
+/// Typed transition proposed against one compiler-owned record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum WorkbenchMutation {
+    /// Request activation of a named milestone; application remains a later
+    /// authority-gated operation.
+    SetActiveMilestone { milestone: String },
+    /// Request a lifecycle transition for one objective.
+    SetObjectiveStatus { status: ObjectiveStatus },
+}
+
+/// Source-artifact-bound mutation proposal submitted to the M10 operation
+/// validator. It is a proposal only and never performs a write by itself.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkbenchMutationProposal {
+    /// Proposal schema version.
+    pub schema_version: u32,
+    /// Stable operation identity.
+    pub operation: NodeRef,
+    /// Exact compiler-owned target record.
+    pub target: NodeRef,
+    /// Typed transition requested for the target.
+    pub mutation: WorkbenchMutation,
+    /// Canonical source artifact hash from which the proposal was formed.
+    pub source_artifact_hash: String,
+    /// Human-readable reason retained as proposal evidence.
+    pub rationale: String,
+}
+
+/// Deterministic disposition of a workbench mutation proposal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkbenchOperationDisposition {
+    /// Proposal satisfies the pure contract and may enter a later authority
+    /// gate; no authoritative write has occurred.
+    Accepted,
+    /// Proposal failed a deterministic contract check.
+    Rejected,
+}
+
+/// Evidence returned by pure M10 mutation validation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkbenchOperationResult {
+    /// The exact proposal evaluated.
+    pub proposal: WorkbenchMutationProposal,
+    /// Deterministic accepted/rejected disposition.
+    pub disposition: WorkbenchOperationDisposition,
+    /// Stable rejection reason, absent only for accepted proposals.
+    pub reason: Option<String>,
+}
+
 /// Stable graph-node identity.
 ///
 /// Node IDs use the same registered hierarchical grammar as semantic terms and

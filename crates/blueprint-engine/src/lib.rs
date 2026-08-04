@@ -11,7 +11,8 @@ use blueprint_domain::{
     PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingPromotion,
     SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
     SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
-    WorkbenchProjection,
+    WorkbenchMutation, WorkbenchMutationProposal, WorkbenchOperationDisposition,
+    WorkbenchOperationResult, WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -581,6 +582,51 @@ pub fn canonical_workbench_projection_bytes(
         .map_err(|error| EngineError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Evaluates a typed M10 mutation proposal without changing any state.
+///
+/// The result is always explicit: malformed or stale-bound proposals are
+/// rejected with a stable reason, while accepted proposals only pass the pure
+/// contract and still require a later authority-gated application step.
+#[must_use]
+pub fn evaluate_workbench_mutation(
+    proposal: WorkbenchMutationProposal,
+) -> WorkbenchOperationResult {
+    let reason = if proposal.schema_version != 1 {
+        Some("schema_version must equal 1".to_owned())
+    } else if !valid_lowercase_hash(&proposal.source_artifact_hash) {
+        Some("source_artifact_hash must be 64 lowercase hexadecimal characters".to_owned())
+    } else if proposal.rationale.trim().is_empty() {
+        Some("rationale must not be empty".to_owned())
+    } else {
+        match &proposal.mutation {
+            WorkbenchMutation::SetActiveMilestone { milestone }
+                if milestone.trim().is_empty() || milestone != milestone.trim() =>
+            {
+                Some("active milestone must be a non-empty trimmed value".to_owned())
+            }
+            WorkbenchMutation::SetActiveMilestone { .. }
+            | WorkbenchMutation::SetObjectiveStatus { .. } => None,
+        }
+    };
+    let disposition = if reason.is_some() {
+        WorkbenchOperationDisposition::Rejected
+    } else {
+        WorkbenchOperationDisposition::Accepted
+    };
+    WorkbenchOperationResult {
+        proposal,
+        disposition,
+        reason,
+    }
+}
+
+fn valid_lowercase_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Validates the bounded M6 objective contract before packetization.
@@ -2357,10 +2403,11 @@ mod tests {
         compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
         compile_workbench_projection, dependency_cone, dependent_goals_for_obligation,
-        invalidate_transitively, lowercase_hex, promote_self_hosting_promotion,
-        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
-        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel, validate_frozen_corpus_manifest, validate_self_hosting_review,
+        evaluate_workbench_mutation, invalidate_transitively, lowercase_hex,
+        promote_self_hosting_promotion, record_self_hosting_promotion,
+        rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
+        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
+        validate_frozen_corpus_manifest, validate_self_hosting_review,
         validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
@@ -2371,7 +2418,8 @@ mod tests {
         NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId, ProjectSource,
         PromotionDisposition, Relationship, Reversibility, SelfHostingReview, SemanticCandidate,
         SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
-        TermRef, TermStatus, TermVersion, ValidationResult,
+        TermRef, TermStatus, TermVersion, ValidationResult, WorkbenchMutation,
+        WorkbenchMutationProposal, WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
@@ -3300,6 +3348,51 @@ mod tests {
                 |goal| goal.semantic_closure.closure_claim == SemanticClosureClaim::Provisional
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn workbench_mutation_contract_accepts_and_rejects_without_side_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let operation = NodeRef {
+            id: NodeId::new("blueprint.operation.activate-m10")?,
+            version: TermVersion::new(1)?,
+        };
+        let target = NodeRef {
+            id: NodeId::new("blueprint.milestone.m10")?,
+            version: TermVersion::new(1)?,
+        };
+        let proposal = WorkbenchMutationProposal {
+            schema_version: 1,
+            operation: operation.clone(),
+            target: target.clone(),
+            mutation: WorkbenchMutation::SetActiveMilestone {
+                milestone: "m10-operational-workbench".to_owned(),
+            },
+            source_artifact_hash: "a".repeat(64),
+            rationale: "activate the compiled active milestone".to_owned(),
+        };
+        let accepted = evaluate_workbench_mutation(proposal.clone());
+        assert_eq!(
+            accepted.disposition,
+            WorkbenchOperationDisposition::Accepted
+        );
+        assert_eq!(accepted.reason, None);
+
+        let mut rejected_proposal = proposal;
+        rejected_proposal.source_artifact_hash = "A".repeat(64);
+        let rejected = evaluate_workbench_mutation(rejected_proposal.clone());
+        assert_eq!(
+            rejected.disposition,
+            WorkbenchOperationDisposition::Rejected
+        );
+        assert_eq!(
+            rejected.reason.as_deref(),
+            Some("source_artifact_hash must be 64 lowercase hexadecimal characters")
+        );
+        assert_eq!(rejected.proposal, rejected_proposal);
+        assert_eq!(operation.id.as_str(), "blueprint.operation.activate-m10");
+        assert_eq!(target.id.as_str(), "blueprint.milestone.m10");
         Ok(())
     }
 

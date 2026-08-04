@@ -43,3 +43,18 @@ later M10 objectives.
 The first objective is implemented as `WorkbenchProjection`, canonical source
 read/write functions, and `blueprint workbench snapshot`. Mutation operations,
 UI projections, SQLite, MCP, and Codex App Server remain inactive.
+
+## Next bounded objective: mutation contract
+
+Source goal: `.blueprint/goals/blueprint.goal.m10-mutation-contract-v1.md`
+
+Implement only the typed proposal/result contract and pure validation. Every
+proposal must bind an operation identity, target, requested transition, and
+source artifact hash. Rejection must be deterministic and side-effect free.
+No command in this objective may write an authoritative record or select a
+later milestone.
+
+The contract is implemented as `WorkbenchMutationProposal`, typed mutation
+variants, `WorkbenchOperationResult`, pure engine evaluation, and Git-backed
+operation-result persistence. Accepted results are not execution authority;
+rejected results are retained as explicit evidence.

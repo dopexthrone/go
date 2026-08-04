@@ -8,7 +8,8 @@ use blueprint_domain::{
     InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
     ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
     RepositoryIndex, SelfHostingPromotion, SelfHostingReview, SemanticTerm, SourceHash, SourceRef,
-    TermId, TermRef, TermStatus, TermVersion, TrustedValidatorArtifact, WorkbenchProjection,
+    TermId, TermRef, TermStatus, TermVersion, TrustedValidatorArtifact, WorkbenchOperationResult,
+    WorkbenchProjection,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -1042,6 +1043,55 @@ pub fn canonical_workbench_projection_bytes(
 ) -> Result<Vec<u8>, SourceError> {
     let mut bytes = serde_json::to_vec(projection).map_err(|error| SourceError::InvalidToml {
         kind: "workbench projection",
+        message: error.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Writes one deterministic, Git-backed M10 operation result.
+pub fn write_workbench_operation_result(
+    root: &Path,
+    result: &WorkbenchOperationResult,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/workbench/operations");
+    fs::create_dir_all(&directory).map_err(|source| SourceError::Io {
+        path: directory.clone(),
+        source,
+    })?;
+    let path = directory.join(format!("{}.json", result.proposal.operation.id));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads one Git-backed M10 operation result by stable operation ID.
+pub fn read_workbench_operation_result(
+    root: &Path,
+    operation_id: &str,
+) -> Result<WorkbenchOperationResult, SourceError> {
+    let path = root
+        .join(".blueprint/workbench/operations")
+        .join(format!("{operation_id}.json"));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "workbench operation JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Serializes an operation result with stable JSON and one trailing newline.
+pub fn canonical_workbench_operation_result_bytes(
+    result: &WorkbenchOperationResult,
+) -> Result<Vec<u8>, SourceError> {
+    let mut bytes = serde_json::to_vec(result).map_err(|error| SourceError::InvalidToml {
+        kind: "workbench operation JSON",
         message: error.to_string(),
     })?;
     bytes.push(b'\n');
@@ -2168,18 +2218,20 @@ mod tests {
         canonical_execution_record_bytes, canonical_frozen_corpus_manifest_bytes,
         canonical_repository_index_bytes, canonical_self_hosting_promotion_bytes,
         canonical_self_hosting_review_bytes, canonical_trusted_validator_artifact_bytes,
-        canonical_workbench_projection_bytes, load_repository_index, parse_goal, parse_graph_edge,
-        parse_graph_node, parse_term, read_action_packet, read_architecture_snapshot,
-        read_build_loop_state, read_build_objective, read_decision_kernel,
-        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
-        read_outcome_proof_contract, read_repository_index, read_self_hosting_promotion,
-        read_self_hosting_review, read_trusted_validator_artifact, read_workbench_projection,
-        render_goal, render_graph_edge, render_graph_node, render_term, repository_change_cone,
-        run_bounded_command, write_action_packet, write_architecture_snapshot,
-        write_build_loop_state, write_build_objective, write_decision_kernel,
-        write_differential_report, write_execution_record, write_frozen_corpus_manifest,
-        write_outcome_proof_contract, write_repository_index, write_self_hosting_promotion,
-        write_self_hosting_review, write_trusted_validator_artifact, write_workbench_projection,
+        canonical_workbench_operation_result_bytes, canonical_workbench_projection_bytes,
+        load_repository_index, parse_goal, parse_graph_edge, parse_graph_node, parse_term,
+        read_action_packet, read_architecture_snapshot, read_build_loop_state,
+        read_build_objective, read_decision_kernel, read_differential_report,
+        read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
+        read_repository_index, read_self_hosting_promotion, read_self_hosting_review,
+        read_trusted_validator_artifact, read_workbench_operation_result,
+        read_workbench_projection, render_goal, render_graph_edge, render_graph_node, render_term,
+        repository_change_cone, run_bounded_command, write_action_packet,
+        write_architecture_snapshot, write_build_loop_state, write_build_objective,
+        write_decision_kernel, write_differential_report, write_execution_record,
+        write_frozen_corpus_manifest, write_outcome_proof_contract, write_repository_index,
+        write_self_hosting_promotion, write_self_hosting_review, write_trusted_validator_artifact,
+        write_workbench_operation_result, write_workbench_projection,
     };
     use blueprint_domain::{
         ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
@@ -2187,7 +2239,8 @@ mod tests {
         FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
         PromotionDisposition, PromotionStatus, RepositoryFactKind, Reversibility,
         SelfHostingPromotion, SelfHostingReview, SourceRef, TermId, TermRef, TermVersion,
-        TrustedValidatorArtifact, ValidationResult, WorkbenchProjection,
+        TrustedValidatorArtifact, ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
+        WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
     };
 
     const TERM: &str = r#"+++
@@ -2698,6 +2751,40 @@ The evaluation explicitly tests the requirement.
         let bytes = canonical_workbench_projection_bytes(&projection)?;
         write_workbench_projection(root.path(), &bytes)?;
         assert_eq!(read_workbench_projection(root.path())?, projection);
+        assert!(bytes.ends_with(b"\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn workbench_operation_result_round_trips_as_rejection_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let result = WorkbenchOperationResult {
+            proposal: WorkbenchMutationProposal {
+                schema_version: 1,
+                operation: node("blueprint.operation.rejected")?,
+                target: node("blueprint.milestone.m10")?,
+                mutation: WorkbenchMutation::SetActiveMilestone {
+                    milestone: "m11".to_owned(),
+                },
+                source_artifact_hash: "a".repeat(64),
+                rationale: "fixture rejection".to_owned(),
+            },
+            disposition: WorkbenchOperationDisposition::Rejected,
+            reason: Some("source artifact is stale".to_owned()),
+        };
+        let bytes = canonical_workbench_operation_result_bytes(&result)?;
+        write_workbench_operation_result(root.path(), &result, &bytes)?;
+        assert_eq!(
+            read_workbench_operation_result(root.path(), "blueprint.operation.rejected")?,
+            result
+        );
         assert!(bytes.ends_with(b"\n"));
         Ok(())
     }
