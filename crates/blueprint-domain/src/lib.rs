@@ -1281,6 +1281,30 @@ pub struct SelfHostingReview {
     pub disposition: PromotionDisposition,
 }
 
+/// Lifecycle state of a human-authorized compiler promotion record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PromotionStatus {
+    /// Evidence is compiled but release has not been applied.
+    Prepared,
+    /// The approved candidate release was applied.
+    Promoted,
+    /// The candidate was reverted through the recorded rollback reference.
+    RolledBack,
+}
+
+/// Immutable evidence record for a candidate compiler release.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SelfHostingPromotion {
+    /// Review that supplied differential and human-approval evidence.
+    pub review: SelfHostingReview,
+    /// Candidate Git commit selected for release.
+    pub candidate_commit: String,
+    /// Signed release tag selected for release.
+    pub release_tag: String,
+    /// Current promotion lifecycle state.
+    pub status: PromotionStatus,
+}
+
 /// Complete deterministic output of one M2 goal interaction.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GoalInteractionArtifact {

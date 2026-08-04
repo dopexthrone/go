@@ -8,8 +8,8 @@ use blueprint_domain::{
     GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
     LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
     OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
-    PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingReview,
-    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingPromotion,
+    SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
     SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
@@ -851,6 +851,9 @@ pub enum SelfHostingReviewError {
     /// Promotion cannot be authorized without explicit human evidence.
     #[error("promotion requires explicit human approval evidence")]
     PromotionNeedsApproval,
+    /// Promotion evidence cannot be recorded before human approval.
+    #[error("self-hosting review is not human-approved")]
+    PromotionNotApproved,
     /// Protected subsystem names must be canonical and unique.
     #[error("protected subsystem list is not canonical")]
     NonCanonicalProtectedSubsystems,
@@ -928,6 +931,33 @@ pub fn authorize_self_hosting_promotion(
     review.disposition = blueprint_domain::PromotionDisposition::HumanApproved;
     validate_self_hosting_review(&review)?;
     Ok(review)
+}
+
+/// Records an approved candidate release without mutating Git or promoting it implicitly.
+pub fn record_self_hosting_promotion(
+    review: SelfHostingReview,
+    candidate_commit: String,
+    release_tag: String,
+) -> Result<SelfHostingPromotion, SelfHostingReviewError> {
+    validate_self_hosting_review(&review)?;
+    if !matches!(
+        review.disposition,
+        blueprint_domain::PromotionDisposition::HumanApproved
+    ) {
+        return Err(SelfHostingReviewError::PromotionNotApproved);
+    }
+    if candidate_commit.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("candidate_commit"));
+    }
+    if release_tag.trim().is_empty() {
+        return Err(SelfHostingReviewError::EmptyField("release_tag"));
+    }
+    Ok(SelfHostingPromotion {
+        review,
+        candidate_commit,
+        release_tag,
+        status: blueprint_domain::PromotionStatus::Prepared,
+    })
 }
 
 #[derive(Serialize)]
@@ -2092,9 +2122,10 @@ mod tests {
         canonical_outcome_proof_bytes, compare_frozen_corpus, compile_action_packet,
         compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, dependency_cone,
-        dependent_goals_for_obligation, invalidate_transitively, select_ready_objective, tests_for,
-        unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel, validate_frozen_corpus_manifest, validate_self_hosting_review,
+        dependent_goals_for_obligation, invalidate_transitively, record_self_hosting_promotion,
+        select_ready_objective, tests_for, unaffected_by, validate_build_objective,
+        validate_compilation_targets, validate_decision_kernel, validate_frozen_corpus_manifest,
+        validate_self_hosting_review,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
@@ -3149,6 +3180,15 @@ mod tests {
         )?;
         assert_eq!(approved.disposition, PromotionDisposition::HumanApproved);
         assert!(approved.approval_evidence.is_some());
+        let promotion = record_self_hosting_promotion(
+            approved,
+            "candidate-commit-sha".to_owned(),
+            "blueprint-m9-v1.0.7".to_owned(),
+        )?;
+        assert_eq!(
+            promotion.status,
+            blueprint_domain::PromotionStatus::Prepared
+        );
         Ok(())
     }
 }
