@@ -29,8 +29,9 @@ USC contracts and deterministic validation remain the authority boundary.
 The previous route implementation emitted plain text through heredocs and
 returned no protocol object for covered or slash-command paths. The active Codex
 client reported `UserPromptSubmit hook (failed): hook returned invalid user
-prompt submit JSON output`. The documented JSON shape above is therefore the
-compatibility target for the local hook.
+prompt submit JSON output`. The route emitter now returns the documented JSON
+shape. The lifecycle test passes `6/6`, including valid input, malformed input,
+and the existing gate, stop, and session-end assertions.
 
 ## Safety rule
 
@@ -42,6 +43,6 @@ hook failure
 → compiler cannot claim prompt ingestion
 ```
 
-The home enforcement layer must be edited only under an explicit `self_mod`
-contract. The standing operator contract intentionally withholds that permit;
-the repair remains blocked until that authority is deliberately granted.
+The home enforcement layer was edited only under the bounded
+`ct-20260804-user-prompt-hook-repair` contract. That contract was retired by
+rebinding the standing operator contract, which again has `self_mod: false`.
