@@ -29,9 +29,10 @@ USC contracts and deterministic validation remain the authority boundary.
 The previous route implementation emitted plain text through heredocs and
 returned no protocol object for covered or slash-command paths. The active Codex
 client reported `UserPromptSubmit hook (failed): hook returned invalid user
-prompt submit JSON output`. The route emitter now returns the documented JSON
-shape. The lifecycle test passes `6/6`, including valid input, malformed input,
-and the existing gate, stop, and session-end assertions.
+prompt submit JSON output`. The route emitter returns the documented JSON shape
+for repeated synthetic invocations. Direct shell verification passes repeated
+prompts; live Codex-window behavior remains an open integration claim until
+repeated prompts are observed without client errors.
 
 ## Safety rule
 

@@ -11,7 +11,9 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 - Graph state, dependency traversal, and invalidation exist.
 - Codex integration is outside the domain/compiler core.
 - Candidate reasoning and generated code remain non-authoritative until validation.
-- UserPromptSubmit now has a valid JSON/degraded-mode boundary.
+- UserPromptSubmit now has a valid JSON/degraded-mode boundary in direct and
+  repeated synthetic invocation tests; live repeated-window behavior remains
+  an integration claim, not a proven fact.
 - Outcome-centric rails define the next bounded objective, proof, scope, budget,
   and stop conditions.
 - Signed baseline evidence is preserved through
