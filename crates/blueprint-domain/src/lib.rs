@@ -1550,6 +1550,29 @@ pub enum LoopDecision {
     Stop { reason: LoopStopReason },
 }
 
+/// Lifecycle state of one interruption-safe compiler continuation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuationStatus {
+    /// The record may be resumed only against its exact authoritative pre-state.
+    Pending,
+    /// The record was resumed and cannot select or apply work again.
+    Consumed,
+}
+
+/// Git-backed state required to resume one interrupted compiler cycle safely.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ContinuationRecord {
+    /// Stable identity of this one cycle record.
+    pub cycle_id: String,
+    /// Hash of the authoritative loop state before selection.
+    pub pre_state_hash: String,
+    /// Exact selection result retained before interruption.
+    pub decision: LoopDecision,
+    /// Whether the retained selection remains available for one resume.
+    pub status: ContinuationStatus,
+}
+
 /// One immutable historical artifact in the self-hosting corpus.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CorpusEntry {

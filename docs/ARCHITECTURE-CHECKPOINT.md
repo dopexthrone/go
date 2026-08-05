@@ -30,6 +30,8 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 - ResolutionPackets now retain an authoritative graph root and exact dependency
   cone, a bounded terminal disposition, and canonical Git-backed persistence
   that reloads without changing packet state.
+- Restart continuation now retains and reloads a pre-state-bound selected loop
+  decision, revalidates it against current state, and consumes it exactly once.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -37,20 +39,19 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 
 These are explicit gates, not hidden assumptions:
 
-- restart/interruption stability across multiple compiler cycles;
 - verified bounded Codex execution and repair classification;
 - safe self-hosting and real-world outcome improvement.
 
 ## Current next objective
 
-Compile restart/interruption and multi-cycle continuation proofs:
+Compile verified bounded Codex execution and repair classification:
 
 ```text
-persisted authoritative state
-→ interrupted cycle
-→ resumed cycle
-→ identical valid continuation
+validated action packet
+→ isolated bounded execution
+→ deterministic validation
+→ accepted | classified repair
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until restart and interruption continuation are mechanically proven.
+validation until bounded execution and repair classification are mechanically proven.

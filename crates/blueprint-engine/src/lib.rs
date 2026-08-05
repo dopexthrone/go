@@ -3,14 +3,15 @@
 use blueprint_domain::{
     ActionPacket, BlockingQuestion, BuildLoopState, BuildObjective, CandidateDisposition,
     CandidateResolution, ClaimAdmissionDisposition, ClaimEvidenceRequirement, ClaimEvidenceState,
-    ControlledClaimAdmission, ControlledGoalCompilation, ControlledGoalReadiness,
-    ControlledGoalSource, ControlledSourceSegmentKind, DecisionAlternative, DecisionEvidence,
-    DecisionId, DecisionKernel, DecisionLifecycle, DerivationConfidence, DerivationProvenance,
-    DerivedGoalRecord, DifferentialDifference, DifferentialReport, EvidenceObservationState,
-    EvidenceQualification, EvidenceQualificationFailure, FrozenCorpusManifest, GoalCompilation,
-    GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState,
-    HoleReason, IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId,
-    NodeRef, NodeStatus, NovelClaimDisposition, NovelClaimLifecycle, ObservationRequirement,
+    ContinuationRecord, ContinuationStatus, ControlledClaimAdmission, ControlledGoalCompilation,
+    ControlledGoalReadiness, ControlledGoalSource, ControlledSourceSegmentKind,
+    DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel, DecisionLifecycle,
+    DerivationConfidence, DerivationProvenance, DerivedGoalRecord, DifferentialDifference,
+    DifferentialReport, EvidenceObservationState, EvidenceQualification,
+    EvidenceQualificationFailure, FrozenCorpusManifest, GoalCompilation, GoalId,
+    GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
+    IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId, NodeRef,
+    NodeStatus, NovelClaimDisposition, NovelClaimLifecycle, ObservationRequirement,
     OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
     OutcomeProofRelationshipKind, PassId, ProjectSource, QualifiedEvidenceRecord, QuestionId,
     Relationship, ResolutionBudgetDimension, ResolutionDisposition, ResolutionPacket,
@@ -159,6 +160,9 @@ pub enum EngineError {
     /// A novel-claim lifecycle omitted or contradicted required retained state.
     #[error("invalid novel-claim lifecycle: {0}")]
     InvalidNovelClaimLifecycle(&'static str),
+    /// A continuation record cannot safely resume the current authoritative loop state.
+    #[error("invalid continuation record: {0}")]
+    InvalidContinuationRecord(&'static str),
     /// A lineage operation named a frame absent from the supplied authoritative set.
     #[error("intent frame `{0}` was not found")]
     UnknownIntentFrame(IntentFrameId),
@@ -1477,6 +1481,68 @@ pub fn select_ready_objective(state: &BuildLoopState) -> Result<LoopDecision, En
             objective: objective.objective.clone(),
         },
     ))
+}
+
+/// Captures the exact next loop decision before interruption can occur.
+pub fn prepare_continuation(
+    state: &BuildLoopState,
+    cycle_id: String,
+) -> Result<ContinuationRecord, EngineError> {
+    if cycle_id.trim().is_empty() {
+        return Err(EngineError::InvalidContinuationRecord("cycle ID is empty"));
+    }
+    Ok(ContinuationRecord {
+        cycle_id,
+        pre_state_hash: build_loop_state_hash(state)?,
+        decision: select_ready_objective(state)?,
+        status: ContinuationStatus::Pending,
+    })
+}
+
+/// Revalidates and consumes one continuation record without applying any work.
+pub fn resume_continuation(
+    state: &BuildLoopState,
+    record: &ContinuationRecord,
+) -> Result<(LoopDecision, ContinuationRecord), EngineError> {
+    if record.cycle_id.trim().is_empty() || record.pre_state_hash.trim().is_empty() {
+        return Err(EngineError::InvalidContinuationRecord(
+            "cycle ID or pre-state hash is empty",
+        ));
+    }
+    if record.status != ContinuationStatus::Pending {
+        return Err(EngineError::InvalidContinuationRecord(
+            "continuation record has already been consumed",
+        ));
+    }
+    if record.pre_state_hash != build_loop_state_hash(state)? {
+        return Err(EngineError::InvalidContinuationRecord(
+            "continuation pre-state hash is stale",
+        ));
+    }
+    let current = select_ready_objective(state)?;
+    if record.decision != current {
+        return Err(EngineError::InvalidContinuationRecord(
+            "continuation decision differs from current selection",
+        ));
+    }
+    let mut consumed = record.clone();
+    consumed.status = ContinuationStatus::Consumed;
+    Ok((current, consumed))
+}
+
+/// Canonically serializes one continuation record for Git-backed restart state.
+pub fn canonical_continuation_record_bytes(
+    record: &ContinuationRecord,
+) -> Result<Vec<u8>, EngineError> {
+    if record.cycle_id.trim().is_empty() || record.pre_state_hash.trim().is_empty() {
+        return Err(EngineError::InvalidContinuationRecord(
+            "cycle ID or pre-state hash is empty",
+        ));
+    }
+    let mut bytes = serde_json::to_vec(record)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// Compares candidate bytes against a frozen corpus without allowing the
@@ -3101,27 +3167,28 @@ mod tests {
         EngineError, PassError, PassOutput, affected_architecture_nodes, answer_goal_question,
         apply_workbench_mutation, authorize_self_hosting_promotion, build_frozen_corpus_manifest,
         build_loop_state_hash, canonical_action_packet_bytes, canonical_artifact_bytes,
-        canonical_controlled_goal_compilation_bytes, canonical_decision_kernel_bytes,
-        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
-        canonical_intent_frame_bytes, canonical_outcome_proof_bytes,
-        canonical_resolution_packet_bytes, canonical_workbench_projection_bytes,
-        compare_frozen_corpus, compile_action_packet, compile_chair_rental_decision,
-        compile_controlled_goal_source, compile_goal_proposal, compile_graph,
-        compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
-        compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
-        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_intent_correction,
-        invalidate_transitively, lowercase_hex, promote_self_hosting_promotion, qualify_evidence,
-        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
-        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
-        validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
-        validate_resolution_packet_dependency_cone, validate_self_hosting_review,
-        validate_trusted_validator_artifact, verify_novel_claim,
+        canonical_continuation_record_bytes, canonical_controlled_goal_compilation_bytes,
+        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
+        canonical_graph_artifact_bytes, canonical_intent_frame_bytes,
+        canonical_outcome_proof_bytes, canonical_resolution_packet_bytes,
+        canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
+        compile_chair_rental_decision, compile_controlled_goal_source, compile_goal_proposal,
+        compile_graph, compile_outcome_proof_contract, compile_project,
+        compile_trusted_validator_artifact, compile_workbench_projection,
+        compile_workbench_projection_with_loop, dependency_cone, dependent_goals_for_obligation,
+        evaluate_workbench_mutation, invalidate_intent_correction, invalidate_transitively,
+        lowercase_hex, prepare_continuation, promote_self_hosting_promotion, qualify_evidence,
+        record_self_hosting_promotion, resume_continuation, rollback_self_hosting_promotion,
+        select_ready_objective, tests_for, unaffected_by, validate_build_objective,
+        validate_compilation_targets, validate_decision_kernel, validate_frozen_corpus_manifest,
+        validate_intent_frame, validate_intent_frame_set, validate_intent_objective_targets,
+        validate_resolution_packet, validate_resolution_packet_dependency_cone,
+        validate_self_hosting_review, validate_trusted_validator_artifact, verify_novel_claim,
     };
     use blueprint_domain::{
         ActionPacket, BoundedExperiment, BuildLoopState, BuildObjective, CandidateDisposition,
         ClaimAdmissionDisposition, ClaimEvidenceRequirement, ClaimEvidenceState,
-        ControlledGoalReadiness, ControlledGoalSource, ControlledSourceSegment,
+        ContinuationStatus, ControlledGoalReadiness, ControlledGoalSource, ControlledSourceSegment,
         ControlledSourceSegmentKind, CorpusEntry, DecisionLifecycle, DecisionPhrase,
         DifferentialReport, EdgeId, EvidenceAuthority, EvidenceFreshness, EvidenceObservationState,
         EvidenceQualificationFailure, EvidenceReliability, ExperimentObservation,
@@ -3970,6 +4037,59 @@ mod tests {
                 reason: LoopStopReason::NoReadyObjective
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn continuation_revalidates_restart_state_and_consumes_each_cycle_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let objective = BuildObjective {
+            objective: node("blueprint.objective.restart")?,
+            source_outcome: node("blueprint.outcome.restart")?,
+            proof_obligations: vec![node("blueprint.obligation.restart")?],
+            decisions: Vec::new(),
+            architecture_change: Vec::new(),
+            dependency_closure: vec![node("blueprint.obligation.restart")?],
+            expected_repository_delta: vec!["src/restart.rs".to_owned()],
+            completion_evidence: vec!["cargo test".to_owned()],
+            reversibility: Reversibility::Reversible,
+            priority: "bounded".to_owned(),
+            risk: "bounded".to_owned(),
+            status: ObjectiveStatus::Ready,
+        };
+        let state = BuildLoopState {
+            horizon: node("blueprint.horizon.restart")?,
+            active_milestone: "m8".to_owned(),
+            objectives: vec![objective],
+            executions: Vec::new(),
+            stop_reason: None,
+        };
+        let first = prepare_continuation(&state, "cycle.1".to_owned())?;
+        let second = prepare_continuation(&state, "cycle.2".to_owned())?;
+        assert_eq!(first.decision, second.decision);
+        assert_eq!(
+            canonical_continuation_record_bytes(&first)?,
+            canonical_continuation_record_bytes(&first)?
+        );
+        let (decision, consumed) = resume_continuation(&state, &first)?;
+        assert_eq!(decision, first.decision);
+        assert_eq!(consumed.status, ContinuationStatus::Consumed);
+        assert!(resume_continuation(&state, &consumed).is_err());
+
+        let (second_decision, second_consumed) = resume_continuation(&state, &second)?;
+        assert_eq!(second_decision, second.decision);
+        assert_eq!(second_consumed.status, ContinuationStatus::Consumed);
+        assert!(resume_continuation(&state, &second_consumed).is_err());
+
+        let mut stale = state.clone();
+        stale.active_milestone = "m8-changed".to_owned();
+        assert!(resume_continuation(&stale, &second).is_err());
         Ok(())
     }
 

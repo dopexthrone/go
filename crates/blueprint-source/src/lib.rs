@@ -2,14 +2,14 @@
 
 use blueprint_domain::{
     ActionPacket, ArchitectureKind, ArchitectureNode, ArchitectureRelationship,
-    ArchitectureSnapshot, BuildLoopState, BuildObjective, DecisionKernel, DecisionPhrase,
-    DerivationProvenance, DifferentialReport, EdgeId, ExecutionRecord, FrozenCorpusManifest,
-    GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IdentifierError,
-    InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
-    ProjectSource, QuestionId, Relationship, RepositoryChangeCone, RepositoryFact,
-    RepositoryFactKind, RepositoryIndex, ResolutionPacket, SelfHostingPromotion, SelfHostingReview,
-    SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
-    TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchOperationResult,
+    ArchitectureSnapshot, BuildLoopState, BuildObjective, ContinuationRecord, DecisionKernel,
+    DecisionPhrase, DerivationProvenance, DifferentialReport, EdgeId, ExecutionRecord,
+    FrozenCorpusManifest, GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
+    IdentifierError, InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus,
+    OutcomeProofContract, ProjectSource, QuestionId, Relationship, RepositoryChangeCone,
+    RepositoryFact, RepositoryFactKind, RepositoryIndex, ResolutionPacket, SelfHostingPromotion,
+    SelfHostingReview, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
+    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchOperationResult,
     WorkbenchProjection,
 };
 use serde::Deserialize;
@@ -1023,6 +1023,40 @@ pub fn read_build_loop_state(root: &Path) -> Result<BuildLoopState, SourceError>
     })?;
     serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
         kind: "persistent loop JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Writes one canonical interruption record under the Git-backed continuation path.
+pub fn write_continuation_record(
+    root: &Path,
+    record: &ContinuationRecord,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/continuations");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!("{}.json", record.cycle_id));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Reads one interruption record by its exact cycle identity.
+pub fn read_continuation_record(
+    root: &Path,
+    cycle_id: &str,
+) -> Result<ContinuationRecord, SourceError> {
+    let path = root
+        .join(".blueprint/continuations")
+        .join(format!("{cycle_id}.json"));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "continuation JSON",
         message: error.to_string(),
     })
 }
@@ -2391,30 +2425,32 @@ mod tests {
         canonical_workbench_projection_bytes, load_repository_index, parse_goal, parse_graph_edge,
         parse_graph_node, parse_term, read_action_packet, read_all_workbench_application_evidence,
         read_all_workbench_operation_results, read_architecture_snapshot, read_build_loop_state,
-        read_build_objective, read_decision_kernel, read_differential_report,
-        read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
-        read_repository_index, read_resolution_packet, read_self_hosting_promotion,
-        read_self_hosting_review, read_trusted_validator_artifact,
+        read_build_objective, read_continuation_record, read_decision_kernel,
+        read_differential_report, read_execution_record, read_frozen_corpus_manifest,
+        read_outcome_proof_contract, read_repository_index, read_resolution_packet,
+        read_self_hosting_promotion, read_self_hosting_review, read_trusted_validator_artifact,
         read_workbench_application_evidence, read_workbench_operation_result,
         read_workbench_projection, render_goal, render_graph_edge, render_graph_node, render_term,
         repository_change_cone, run_bounded_command, write_action_packet,
         write_architecture_snapshot, write_build_loop_state, write_build_objective,
-        write_decision_kernel, write_differential_report, write_execution_record,
-        write_frozen_corpus_manifest, write_outcome_proof_contract, write_repository_index,
-        write_resolution_packet, write_self_hosting_promotion, write_self_hosting_review,
-        write_trusted_validator_artifact, write_workbench_application_evidence,
-        write_workbench_operation_result, write_workbench_projection,
+        write_continuation_record, write_decision_kernel, write_differential_report,
+        write_execution_record, write_frozen_corpus_manifest, write_outcome_proof_contract,
+        write_repository_index, write_resolution_packet, write_self_hosting_promotion,
+        write_self_hosting_review, write_trusted_validator_artifact,
+        write_workbench_application_evidence, write_workbench_operation_result,
+        write_workbench_projection,
     };
     use blueprint_domain::{
-        ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
-        DifferentialDifference, DifferentialReport, ExecutionRecord, ExecutionStatus,
-        FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
-        PromotionDisposition, PromotionStatus, QuestionId, RepositoryFactKind, ResolutionAuthority,
-        ResolutionBudget, ResolutionDisposition, ResolutionHumanAction, ResolutionPacket,
-        ResolutionQuestionClass, Reversibility, SelfHostingPromotion, SelfHostingReview, SourceRef,
-        TermId, TermRef, TermVersion, TrustedValidatorArtifact, ValidationResult,
-        WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
-        WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
+        ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, ContinuationRecord,
+        ContinuationStatus, CorpusEntry, DifferentialDifference, DifferentialReport,
+        ExecutionRecord, ExecutionStatus, FrozenCorpusManifest, LoopDecision, NodeId, NodeRef,
+        ObjectiveStatus, OutcomeProofContract, PromotionDisposition, PromotionStatus, QuestionId,
+        RepositoryFactKind, ResolutionAuthority, ResolutionBudget, ResolutionDisposition,
+        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
+        SelfHostingPromotion, SelfHostingReview, SourceRef, TermId, TermRef, TermVersion,
+        TrustedValidatorArtifact, ValidationResult, WorkbenchApplicationEvidence,
+        WorkbenchMutation, WorkbenchMutationProposal, WorkbenchOperationDisposition,
+        WorkbenchOperationResult, WorkbenchProjection,
     };
 
     const TERM: &str = r#"+++
@@ -2587,6 +2623,25 @@ The evaluation explicitly tests the requirement.
         let path = write_resolution_packet(root.path(), &packet, &bytes)?;
         assert!(path.ends_with("blueprint.question.packet.json"));
         assert_eq!(packet, read_resolution_packet(root.path(), &question)?);
+        Ok(())
+    }
+
+    #[test]
+    fn continuation_record_round_trips_through_git_backed_interruption_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let record = ContinuationRecord {
+            cycle_id: "cycle.1".to_owned(),
+            pre_state_hash: "a".repeat(64),
+            decision: LoopDecision::Stop {
+                reason: blueprint_domain::LoopStopReason::NoReadyObjective,
+            },
+            status: ContinuationStatus::Pending,
+        };
+        let bytes = serde_json::to_vec(&record)?;
+        let path = write_continuation_record(root.path(), &record, &bytes)?;
+        assert!(path.ends_with("cycle.1.json"));
+        assert_eq!(record, read_continuation_record(root.path(), "cycle.1")?);
         Ok(())
     }
 
