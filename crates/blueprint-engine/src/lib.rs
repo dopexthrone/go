@@ -2,7 +2,9 @@
 
 use blueprint_domain::{
     ActionPacket, BlockingQuestion, BuildLoopState, BuildObjective, CandidateDisposition,
-    CandidateResolution, DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel,
+    CandidateResolution, ClaimAdmissionDisposition, ClaimEvidenceState, ControlledClaimAdmission,
+    ControlledGoalCompilation, ControlledGoalReadiness, ControlledGoalSource,
+    ControlledSourceSegmentKind, DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel,
     DecisionLifecycle, DerivationConfidence, DerivationProvenance, DerivedGoalRecord,
     DifferentialDifference, DifferentialReport, FrozenCorpusManifest, GoalCompilation, GoalId,
     GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
@@ -145,6 +147,9 @@ pub enum EngineError {
     /// An intent frame omitted required provenance or proof obligations.
     #[error("invalid intent frame: {0}")]
     InvalidIntentFrame(&'static str),
+    /// A controlled goal source cannot prove complete inventory under its typed grammar.
+    #[error("invalid controlled goal source: {0}")]
+    InvalidControlledGoalSource(&'static str),
     /// A lineage operation named a frame absent from the supplied authoritative set.
     #[error("intent frame `{0}` was not found")]
     UnknownIntentFrame(IntentFrameId),
@@ -1013,6 +1018,132 @@ pub fn validate_intent_objective_targets(
     targets: &[NodeRef],
 ) -> Result<(), EngineError> {
     validate_compilation_targets(graph, targets)
+}
+
+/// Compiles a fully segmented controlled source without pretending to discover
+/// unsegmented natural-language decisions. Segment concatenation is the exact
+/// source text, so non-empty ordered segments prove coverage by construction.
+pub fn compile_controlled_goal_source(
+    source: &ControlledGoalSource,
+    registered_terms: &[TermRef],
+) -> Result<ControlledGoalCompilation, EngineError> {
+    if source.segments.is_empty() {
+        return Err(EngineError::InvalidControlledGoalSource(
+            "inventory contains no segments",
+        ));
+    }
+    let registry = registered_terms.iter().cloned().collect::<BTreeSet<_>>();
+    let mut source_text = String::new();
+    let mut resolved_phrases = Vec::new();
+    let mut semantic_holes = Vec::new();
+    let mut claim_admissions = Vec::new();
+    let mut blocked_by_meaning = false;
+    let mut blocked_by_evidence = false;
+
+    for (index, segment) in source.segments.iter().enumerate() {
+        if segment.text.is_empty() {
+            return Err(EngineError::InvalidControlledGoalSource(
+                "inventory contains an empty segment",
+            ));
+        }
+        source_text.push_str(&segment.text);
+        let segment_index = u64::try_from(index).map_err(|_| {
+            EngineError::InvalidControlledGoalSource("segment index exceeds artifact schema")
+        })?;
+        let (blocking, term, claim_evidence) = match &segment.kind {
+            ControlledSourceSegmentKind::Context => continue,
+            ControlledSourceSegmentKind::Decision { blocking, term } => (*blocking, term, None),
+            ControlledSourceSegmentKind::Claim {
+                blocking,
+                term,
+                evidence,
+            } => (*blocking, term, Some(*evidence)),
+        };
+        let hole_reason = match term {
+            None => Some(HoleReason::UnresolvedPhrase),
+            Some(term) if !registry.contains(term) => Some(HoleReason::UnknownTermReference),
+            Some(term) => {
+                resolved_phrases.push(ResolvedPhrase {
+                    phrase: segment.text.clone(),
+                    term: term.clone(),
+                });
+                None
+            }
+        };
+        if let Some(reason) = hole_reason {
+            semantic_holes.push(SemanticHole {
+                goal_id: source.id.clone(),
+                phrase: segment.text.clone(),
+                blocking,
+                reason,
+            });
+            blocked_by_meaning |= blocking;
+            if claim_evidence.is_some() {
+                claim_admissions.push(ControlledClaimAdmission {
+                    segment_index,
+                    claim: segment.text.clone(),
+                    blocking,
+                    disposition: ClaimAdmissionDisposition::UnresolvedMeaning,
+                });
+            }
+            continue;
+        }
+        if let Some(evidence) = claim_evidence {
+            let disposition = match evidence {
+                ClaimEvidenceState::Qualifying => ClaimAdmissionDisposition::Accepted,
+                ClaimEvidenceState::Missing if blocking => {
+                    blocked_by_evidence = true;
+                    ClaimAdmissionDisposition::Rejected
+                }
+                ClaimEvidenceState::Missing => ClaimAdmissionDisposition::Downgraded,
+            };
+            claim_admissions.push(ControlledClaimAdmission {
+                segment_index,
+                claim: segment.text.clone(),
+                blocking,
+                disposition,
+            });
+        }
+    }
+
+    let detected_holes = u64::try_from(semantic_holes.len()).map_err(|_| {
+        EngineError::InvalidControlledGoalSource("semantic-hole count exceeds artifact schema")
+    })?;
+    let readiness = if blocked_by_meaning {
+        ControlledGoalReadiness::BlockedByMeaning
+    } else if blocked_by_evidence {
+        ControlledGoalReadiness::BlockedByEvidence
+    } else {
+        ControlledGoalReadiness::Ready
+    };
+    Ok(ControlledGoalCompilation {
+        goal_id: source.id.clone(),
+        goal_version: source.version,
+        source_text,
+        resolved_phrases,
+        semantic_holes,
+        claim_admissions,
+        semantic_closure: SemanticClosure {
+            detected_holes,
+            inventory_status: SemanticInventoryStatus::Complete,
+            closure_claim: if detected_holes == 0 {
+                SemanticClosureClaim::Closed
+            } else {
+                SemanticClosureClaim::Provisional
+            },
+        },
+        readiness,
+    })
+}
+
+/// Produces canonical bytes for a complete controlled-source compilation.
+pub fn canonical_controlled_goal_compilation_bytes(
+    compilation: &ControlledGoalCompilation,
+) -> Result<Vec<u8>, EngineError> {
+    let mut bytes = serde_json::to_vec(compilation)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// Produces deterministic bytes for an accepted intent frame.
@@ -2773,22 +2904,26 @@ mod tests {
         EngineError, PassError, PassOutput, affected_architecture_nodes, answer_goal_question,
         apply_workbench_mutation, authorize_self_hosting_promotion, build_frozen_corpus_manifest,
         build_loop_state_hash, canonical_action_packet_bytes, canonical_artifact_bytes,
-        canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
-        canonical_graph_artifact_bytes, canonical_intent_frame_bytes,
-        canonical_outcome_proof_bytes, canonical_workbench_projection_bytes, compare_frozen_corpus,
-        compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
-        compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
-        compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
-        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_intent_correction,
-        invalidate_transitively, lowercase_hex, promote_self_hosting_promotion,
-        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
-        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
-        validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
-        validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
+        canonical_controlled_goal_compilation_bytes, canonical_decision_kernel_bytes,
+        canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
+        canonical_intent_frame_bytes, canonical_outcome_proof_bytes,
+        canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
+        compile_chair_rental_decision, compile_controlled_goal_source, compile_goal_proposal,
+        compile_graph, compile_outcome_proof_contract, compile_project,
+        compile_trusted_validator_artifact, compile_workbench_projection,
+        compile_workbench_projection_with_loop, dependency_cone, dependent_goals_for_obligation,
+        evaluate_workbench_mutation, invalidate_intent_correction, invalidate_transitively,
+        lowercase_hex, promote_self_hosting_promotion, record_self_hosting_promotion,
+        rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
+        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
+        validate_frozen_corpus_manifest, validate_intent_frame, validate_intent_frame_set,
+        validate_intent_objective_targets, validate_resolution_packet,
         validate_self_hosting_review, validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
-        ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
+        ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition,
+        ClaimAdmissionDisposition, ClaimEvidenceState, ControlledGoalReadiness,
+        ControlledGoalSource, ControlledSourceSegment, ControlledSourceSegmentKind, CorpusEntry,
         DecisionLifecycle, DecisionPhrase, DifferentialReport, EdgeId, FrozenCorpusManifest,
         GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
         GraphEdge, GraphNode, GraphState, IntentEpistemicStatus, IntentExpectedOutput, IntentFrame,
@@ -4387,6 +4522,99 @@ mod tests {
             validate_intent_frame_set(&dangling),
             Err(EngineError::UnknownIntentFrame(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn controlled_inventory_covers_source_and_mechanically_gates_unknowns_and_claims()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let term = TermRef {
+            id: TermId::new("language.semantic-term")?,
+            version: TermVersion::new(1)?,
+        };
+        let controlled = ControlledGoalSource {
+            id: GoalId::new("blueprint.goal.controlled-inventory")?,
+            version: TermVersion::new(1)?,
+            segments: vec![
+                ControlledSourceSegment {
+                    text: "Context: ".to_owned(),
+                    kind: ControlledSourceSegmentKind::Context,
+                },
+                ControlledSourceSegment {
+                    text: "resolved decision".to_owned(),
+                    kind: ControlledSourceSegmentKind::Decision {
+                        blocking: true,
+                        term: Some(term.clone()),
+                    },
+                },
+                ControlledSourceSegment {
+                    text: "; unresolved decision".to_owned(),
+                    kind: ControlledSourceSegmentKind::Decision {
+                        blocking: true,
+                        term: None,
+                    },
+                },
+                ControlledSourceSegment {
+                    text: "; nonblocking unsupported claim".to_owned(),
+                    kind: ControlledSourceSegmentKind::Claim {
+                        blocking: false,
+                        term: Some(term.clone()),
+                        evidence: ClaimEvidenceState::Missing,
+                    },
+                },
+            ],
+        };
+        let first = compile_controlled_goal_source(&controlled, std::slice::from_ref(&term))?;
+        let second = compile_controlled_goal_source(&controlled, std::slice::from_ref(&term))?;
+        assert_eq!(
+            first.source_text,
+            "Context: resolved decision; unresolved decision; nonblocking unsupported claim"
+        );
+        assert_eq!(
+            first.semantic_closure.inventory_status,
+            SemanticInventoryStatus::Complete
+        );
+        assert_eq!(first.semantic_holes.len(), 1);
+        assert_eq!(first.readiness, ControlledGoalReadiness::BlockedByMeaning);
+        assert_eq!(
+            first.claim_admissions[0].disposition,
+            ClaimAdmissionDisposition::Downgraded
+        );
+        assert_eq!(
+            canonical_controlled_goal_compilation_bytes(&first)?,
+            canonical_controlled_goal_compilation_bytes(&second)?
+        );
+
+        let mut evidence_blocked = controlled.clone();
+        evidence_blocked.segments[2].kind = ControlledSourceSegmentKind::Decision {
+            blocking: true,
+            term: Some(term.clone()),
+        };
+        evidence_blocked.segments.push(ControlledSourceSegment {
+            text: "; blocking unsupported claim".to_owned(),
+            kind: ControlledSourceSegmentKind::Claim {
+                blocking: true,
+                term: Some(term.clone()),
+                evidence: ClaimEvidenceState::Missing,
+            },
+        });
+        let evidence_result =
+            compile_controlled_goal_source(&evidence_blocked, std::slice::from_ref(&term))?;
+        assert_eq!(evidence_result.semantic_holes.len(), 0);
+        assert_eq!(
+            evidence_result.readiness,
+            ControlledGoalReadiness::BlockedByEvidence
+        );
+        assert_eq!(
+            evidence_result.claim_admissions[1].disposition,
+            ClaimAdmissionDisposition::Rejected
+        );
+
+        let mut empty_segment = controlled;
+        empty_segment.segments[0].text.clear();
+        assert!(
+            compile_controlled_goal_source(&empty_segment, std::slice::from_ref(&term)).is_err()
+        );
         Ok(())
     }
 }

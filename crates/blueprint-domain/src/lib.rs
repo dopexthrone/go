@@ -460,6 +460,8 @@ pub enum SemanticInventoryStatus {
     /// M0 has not proven that explicit phrase declarations cover every
     /// decision-bearing phrase in the goal.
     Incomplete,
+    /// Controlled source segmentation proves every source byte was inventoried.
+    Complete,
 }
 
 /// Strength of semantic-closure conclusion permitted by current evidence.
@@ -469,6 +471,8 @@ pub enum SemanticClosureClaim {
     /// No unresolved meaning was found only within phrases the compiler knew
     /// to inspect; complete semantic closure is not claimed.
     Provisional,
+    /// Complete controlled inventory found no unresolved decision-bearing meaning.
+    Closed,
 }
 
 /// Goal-relative semantic-closure evidence kept separate from readiness.
@@ -509,6 +513,122 @@ pub struct GoalCompilation {
     pub semantic_closure: SemanticClosure,
     /// Readiness derived solely from blocking holes.
     pub readiness: GoalReadiness,
+}
+
+/// One ordered, source-preserving segment in a controlled goal source.
+///
+/// Segment text is concatenated in source order; no separate raw-text field
+/// exists that could contain uncovered bytes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ControlledSourceSegment {
+    /// Exact source text represented by this segment.
+    pub text: String,
+    /// Compiler-visible classification supplied by the controlled language.
+    pub kind: ControlledSourceSegmentKind,
+}
+
+/// Closed segment classification for complete controlled-source inventory.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ControlledSourceSegmentKind {
+    /// Source text that cannot control a compiled decision.
+    Context,
+    /// A decision-bearing phrase whose meaning may remain unresolved.
+    Decision {
+        /// Whether an unresolved meaning prevents controlled readiness.
+        blocking: bool,
+        /// Exact governing meaning, absent only while explicitly unresolved.
+        term: Option<TermRef>,
+    },
+    /// A claim that may control compilation only after term and evidence gates.
+    Claim {
+        /// Whether missing evidence prevents controlled readiness.
+        blocking: bool,
+        /// Exact governing meaning, absent only while explicitly unresolved.
+        term: Option<TermRef>,
+        /// Presence state at this bounded admission boundary.
+        evidence: ClaimEvidenceState,
+    },
+}
+
+/// Bounded evidence-presence state for a claim admission decision.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimEvidenceState {
+    /// The source declares evidence sufficient for this admission boundary.
+    Qualifying,
+    /// No qualifying evidence is declared; detailed assessment remains later work.
+    Missing,
+}
+
+/// Controlled source whose complete text is reconstructable from segments.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ControlledGoalSource {
+    /// Stable goal identity for inventory and admission results.
+    pub id: GoalId,
+    /// Positive controlled-source version.
+    pub version: TermVersion,
+    /// Complete ordered inventory of source text.
+    pub segments: Vec<ControlledSourceSegment>,
+}
+
+/// Explicit result of applying the claim-evidence admission gate.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimAdmissionDisposition {
+    /// A resolved claim has qualifying evidence at this gate.
+    Accepted,
+    /// A non-blocking claim lacks evidence and remains non-authoritative residue.
+    Downgraded,
+    /// A blocking claim lacks evidence and rejects controlled readiness.
+    Rejected,
+    /// The claim's meaning is unresolved and is governed by the unknown gate.
+    UnresolvedMeaning,
+}
+
+/// Provenance-bearing admission result for one claim segment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ControlledClaimAdmission {
+    /// Zero-based source order retained for reconstruction.
+    pub segment_index: u64,
+    /// Exact claim text from the controlled source.
+    pub claim: String,
+    /// Whether the claim's missing evidence blocks readiness.
+    pub blocking: bool,
+    /// Gate disposition that determines whether this claim can control state.
+    pub disposition: ClaimAdmissionDisposition,
+}
+
+/// Readiness of a controlled goal after complete-inventory and epistemic gates.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlledGoalReadiness {
+    /// All decision-bearing meanings resolve and every claim passes admission.
+    Ready,
+    /// A blocking unresolved meaning remains preserved as a semantic hole.
+    BlockedByMeaning,
+    /// A blocking claim lacks qualifying evidence.
+    BlockedByEvidence,
+}
+
+/// Deterministic result of compiling one complete controlled-source inventory.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ControlledGoalCompilation {
+    /// Source identity whose segments were compiled.
+    pub goal_id: GoalId,
+    /// Source version whose segments were compiled.
+    pub goal_version: TermVersion,
+    /// Exact text reconstructed by ordered segment concatenation.
+    pub source_text: String,
+    /// All resolved decision-bearing segments in source order.
+    pub resolved_phrases: Vec<ResolvedPhrase>,
+    /// Every unresolved decision-bearing segment preserved by the unknown gate.
+    pub semantic_holes: Vec<SemanticHole>,
+    /// Admission result for every claim segment.
+    pub claim_admissions: Vec<ControlledClaimAdmission>,
+    /// Complete coverage and closure conclusion for this controlled source.
+    pub semantic_closure: SemanticClosure,
+    /// Outcome of unknown and evidence gates.
+    pub readiness: ControlledGoalReadiness,
 }
 
 /// One Codex-proposed decision-bearing phrase and optional exact term candidate.

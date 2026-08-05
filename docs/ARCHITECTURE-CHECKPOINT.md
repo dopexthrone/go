@@ -19,6 +19,9 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 - IntentFrame source provenance, explicit response/supersession lineage,
   correction-driven dependency-cone invalidation, and stale-target rejection
   are mechanically proven.
+- Controlled goal sources now prove complete ordered segment coverage; their
+  unknown and claim-evidence-presence gates mechanically preserve, block,
+  downgrade, or reject state.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -26,8 +29,6 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 
 These are explicit gates, not hidden assumptions:
 
-- complete decision-bearing phrase inventory;
-- mechanical claim-evidence and unknown-preservation gates in USC;
 - typed evidence provenance, authority, freshness, and reliability;
 - hypothesis → experiment → observation → outcome verification;
 - restart/interruption stability across multiple compiler cycles;
@@ -35,13 +36,14 @@ These are explicit gates, not hidden assumptions:
 
 ## Current next objective
 
-Mechanize the next P0 semantic gate:
+Add typed evidence qualification:
 
 ```text
-complete decision-bearing phrase inventory
-→ unknown preservation or blocking
-→ claim-evidence downgrade or rejection
+evidence provenance
+→ authority and freshness
+→ reliability and observed-versus-inferred state
+→ claim admission
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until the P0 evidence/unknown gates are mechanically verified.
+validation until typed evidence qualification is mechanically verified.
