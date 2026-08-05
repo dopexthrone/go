@@ -41,3 +41,11 @@ Required behaviour:
 - Typed errors at subsystem boundaries.
 - Canonical ordering for deterministic artifacts.
 - Tests target invariants and observable contracts, not incidental implementation.
+
+## Pragmatic intent and proof discipline
+
+1. Interpret user intent across the active conversation and authoritative project state; do not reduce a correction to isolated token matching.
+2. Treat epistemic caveats as boundaries on a requested capability, not as substitutes for the capability or its engineering proof.
+3. When engineering work is requested, produce the smallest implementation and deterministic evidence that can prove its testable claims.
+4. If a world-facing claim cannot yet be proven, compile the missing evidence acquisition, experiment, or validation objective instead of repeating the caveat.
+5. Preserve the distinction between semantic validity, empirical truth, and business usefulness in every compiled artifact.
