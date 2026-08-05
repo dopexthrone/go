@@ -180,6 +180,62 @@ impl<'de> Deserialize<'de> for QuestionId {
     }
 }
 
+/// Stable identity for one addressable intent frame.
+///
+/// The identifier is deliberately distinct from graph-node identities: a
+/// frame records source-language lineage, while a graph node records compiled
+/// project state that may be invalidated by that lineage.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct IntentFrameId(String);
+
+impl IntentFrameId {
+    /// Validates and constructs an intent-frame identifier.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
+        let value = value.into();
+        validate_hierarchical_id("intent frame", &value)?;
+        Ok(Self(value))
+    }
+
+    /// Returns the canonical identifier text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for IntentFrameId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl FromStr for IntentFrameId {
+    type Err = IdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+impl Serialize for IntentFrameId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for IntentFrameId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Stable compiler-pass identity.
 ///
 /// Values contain lowercase ASCII letters, digits, and single hyphen-separated
@@ -1977,12 +2033,49 @@ pub enum IntentProofRequirement {
     None,
 }
 
+/// Stable provenance for the source item from which an intent frame was
+/// compiled. Both fields are retained rather than inferred from transcript
+/// position so restart cannot silently change the frame's source.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IntentSourceReference {
+    /// Stable identity of the retained transcript, prompt, or context source.
+    pub source_id: String,
+    /// Stable location within that source, such as a turn or context-item ID.
+    pub context_id: String,
+}
+
+/// Explicit relationship from an intent frame to prior intent state.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum IntentLineage {
+    /// The frame begins a lineage and does not refer to a prior frame.
+    Root,
+    /// The frame replies to prior context without replacing its applicability.
+    RespondsTo {
+        /// Addressable prior frame receiving the response.
+        prior_frame: IntentFrameId,
+    },
+    /// The frame replaces prior applicability and names the exact graph root
+    /// whose declared dependency cone must be invalidated.
+    Supersedes {
+        /// Addressable prior frame whose applicable meaning is replaced.
+        prior_frame: IntentFrameId,
+        /// Exact compiled node that anchors deterministic invalidation.
+        invalidation_root: NodeRef,
+    },
+}
+
 /// Context-bearing interpretation of one intent-source utterance.
 ///
 /// The frame preserves discourse function and epistemic limits so a caveat or
 /// correction cannot accidentally replace the requested engineering outcome.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IntentFrame {
+    /// Stable frame identity used by explicit lineage references.
+    pub id: IntentFrameId,
+    /// Addressable retained source from which the frame was compiled.
+    pub source: IntentSourceReference,
+    /// Explicit relation to prior intent state, if any.
+    pub lineage: IntentLineage,
     /// Original language retained as residue/provenance.
     pub source_text: String,
     /// Discourse function of the source language.

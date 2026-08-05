@@ -16,6 +16,9 @@ Status: foundation confirmed; full recursive runtime not yet proven.
   an integration claim, not a proven fact.
 - Outcome-centric rails define the next bounded objective, proof, scope, budget,
   and stop conditions.
+- IntentFrame source provenance, explicit response/supersession lineage,
+  correction-driven dependency-cone invalidation, and stale-target rejection
+  are mechanically proven.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -25,7 +28,6 @@ These are explicit gates, not hidden assumptions:
 
 - complete decision-bearing phrase inventory;
 - mechanical claim-evidence and unknown-preservation gates in USC;
-- cross-turn IntentFrame lineage and correction invalidation;
 - typed evidence provenance, authority, freshness, and reliability;
 - hypothesis → experiment → observation → outcome verification;
 - restart/interruption stability across multiple compiler cycles;
@@ -33,16 +35,13 @@ These are explicit gates, not hidden assumptions:
 
 ## Current next objective
 
-Implement the smallest lineage slice:
+Mechanize the next P0 semantic gate:
 
 ```text
-IntentFrame
-→ source turn/context reference
-→ responds-to or supersedes reference
-→ deterministic correction invalidation
-→ stale dependent objective rejection
+complete decision-bearing phrase inventory
+→ unknown preservation or blocking
+→ claim-evidence downgrade or rejection
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until this slice and the P0 evidence/unknown gates are mechanically
-verified.
+validation until the P0 evidence/unknown gates are mechanically verified.

@@ -6,14 +6,14 @@ use blueprint_domain::{
     DecisionLifecycle, DerivationConfidence, DerivationProvenance, DerivedGoalRecord,
     DifferentialDifference, DifferentialReport, FrozenCorpusManifest, GoalCompilation, GoalId,
     GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
-    IntentFrame, LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
-    OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
-    PassId, ProjectSource, QuestionId, Relationship, ResolutionPacket, ResolvedPhrase,
-    SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
-    SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef,
-    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchMutation,
-    WorkbenchMutationProposal, WorkbenchOperationDisposition, WorkbenchOperationResult,
-    WorkbenchProjection,
+    IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId, NodeRef,
+    NodeStatus, OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord,
+    OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId,
+    Relationship, ResolutionPacket, ResolvedPhrase, SelfHostingPromotion, SelfHostingReview,
+    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
+    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
+    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -145,6 +145,12 @@ pub enum EngineError {
     /// An intent frame omitted required provenance or proof obligations.
     #[error("invalid intent frame: {0}")]
     InvalidIntentFrame(&'static str),
+    /// A lineage operation named a frame absent from the supplied authoritative set.
+    #[error("intent frame `{0}` was not found")]
+    UnknownIntentFrame(IntentFrameId),
+    /// Only an explicit superseding correction can invalidate a dependency cone.
+    #[error("intent frame `{0}` is not a superseding correction")]
+    NotIntentCorrection(IntentFrameId),
     /// Typed graph validation failed before traversal or serialization.
     #[error(transparent)]
     GraphValidation(#[from] ValidationError),
@@ -874,6 +880,11 @@ pub fn validate_resolution_packet(packet: &ResolutionPacket) -> Result<(), Engin
 /// Validates a context-bearing intent frame before it can drive a compiler
 /// objective. Discourse metadata never substitutes for the required proof.
 pub fn validate_intent_frame(frame: &IntentFrame) -> Result<(), EngineError> {
+    if frame.source.source_id.trim().is_empty() || frame.source.context_id.trim().is_empty() {
+        return Err(EngineError::InvalidIntentFrame(
+            "source reference contains an empty identifier",
+        ));
+    }
     if frame.source_text.trim().is_empty() {
         return Err(EngineError::InvalidIntentFrame("source_text is empty"));
     }
@@ -900,7 +911,108 @@ pub fn validate_intent_frame(frame: &IntentFrame) -> Result<(), EngineError> {
             "proof requirement has no obligations",
         ));
     }
+    match &frame.lineage {
+        IntentLineage::Root => {}
+        IntentLineage::RespondsTo { prior_frame } => {
+            if prior_frame == &frame.id {
+                return Err(EngineError::InvalidIntentFrame(
+                    "response reference cannot name the frame itself",
+                ));
+            }
+        }
+        IntentLineage::Supersedes { prior_frame, .. } => {
+            if prior_frame == &frame.id {
+                return Err(EngineError::InvalidIntentFrame(
+                    "supersedes reference cannot name the frame itself",
+                ));
+            }
+            if !matches!(
+                frame.speech_act,
+                blueprint_domain::IntentSpeechAct::Correction
+            ) || !matches!(
+                frame.scope_change,
+                blueprint_domain::IntentScopeChange::Supersede
+            ) {
+                return Err(EngineError::InvalidIntentFrame(
+                    "supersedes lineage requires a correcting superseding frame",
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// Validates a closed, authoritative lineage set before one frame can affect
+/// compiled state. Every non-root reference must name another frame in the
+/// same supplied set; transcript position is never used as an implicit link.
+pub fn validate_intent_frame_set(frames: &[IntentFrame]) -> Result<(), EngineError> {
+    let mut frames_by_id = BTreeMap::new();
+    for frame in frames {
+        validate_intent_frame(frame)?;
+        if frames_by_id.insert(frame.id.clone(), frame).is_some() {
+            return Err(EngineError::InvalidIntentFrame("duplicate frame identity"));
+        }
+    }
+    for frame in frames {
+        let prior = match &frame.lineage {
+            IntentLineage::Root => None,
+            IntentLineage::RespondsTo { prior_frame }
+            | IntentLineage::Supersedes { prior_frame, .. } => Some(prior_frame),
+        };
+        if let Some(prior) = prior
+            && !frames_by_id.contains_key(prior)
+        {
+            return Err(EngineError::UnknownIntentFrame(prior.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Observable result of applying one valid correction to the compiled graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntentCorrectionInvalidation {
+    /// Correcting frame that caused the transition.
+    pub correction: IntentFrameId,
+    /// Prior frame explicitly superseded by that correction.
+    pub superseded_frame: IntentFrameId,
+    /// Exact M1 invalidation result rooted at the declared compiled dependency.
+    pub invalidation: InvalidationResult,
+}
+
+/// Applies correction semantics without inferring a graph root. A response
+/// cannot invalidate state; only a validated superseding correction can do so.
+pub fn invalidate_intent_correction(
+    frames: &[IntentFrame],
+    correction_id: &IntentFrameId,
+    graph: &GraphState,
+) -> Result<IntentCorrectionInvalidation, EngineError> {
+    validate_intent_frame_set(frames)?;
+    let correction = frames
+        .iter()
+        .find(|frame| &frame.id == correction_id)
+        .ok_or_else(|| EngineError::UnknownIntentFrame(correction_id.clone()))?;
+    let IntentLineage::Supersedes {
+        prior_frame,
+        invalidation_root,
+    } = &correction.lineage
+    else {
+        return Err(EngineError::NotIntentCorrection(correction.id.clone()));
+    };
+    Ok(IntentCorrectionInvalidation {
+        correction: correction.id.clone(),
+        superseded_frame: prior_frame.clone(),
+        invalidation: invalidate_transitively(graph, invalidation_root)?,
+    })
+}
+
+/// Rejects stale dependent objectives before they can drive a new compilation.
+/// This named boundary prevents callers from bypassing the M1 target gate when
+/// processing correction invalidation.
+pub fn validate_intent_objective_targets(
+    graph: &GraphState,
+    targets: &[NodeRef],
+) -> Result<(), EngineError> {
+    validate_compilation_targets(graph, targets)
 }
 
 /// Produces deterministic bytes for an accepted intent frame.
@@ -2667,11 +2779,12 @@ mod tests {
         compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
         compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
-        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_transitively,
-        lowercase_hex, promote_self_hosting_promotion, record_self_hosting_promotion,
-        rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
-        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
-        validate_frozen_corpus_manifest, validate_intent_frame, validate_resolution_packet,
+        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_intent_correction,
+        invalidate_transitively, lowercase_hex, promote_self_hosting_promotion,
+        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
+        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
+        validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
         validate_self_hosting_review, validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
@@ -2679,9 +2792,10 @@ mod tests {
         DecisionLifecycle, DecisionPhrase, DifferentialReport, EdgeId, FrozenCorpusManifest,
         GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
         GraphEdge, GraphNode, GraphState, IntentEpistemicStatus, IntentExpectedOutput, IntentFrame,
-        IntentProofRequirement, IntentScopeChange, IntentSpeechAct, InvalidationDirection,
-        LoopDecision, LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus,
-        PassId, ProjectSource, PromotionDisposition, QuestionId, Relationship, ResolutionAuthority,
+        IntentFrameId, IntentLineage, IntentProofRequirement, IntentScopeChange,
+        IntentSourceReference, IntentSpeechAct, InvalidationDirection, LoopDecision,
+        LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId,
+        ProjectSource, PromotionDisposition, QuestionId, Relationship, ResolutionAuthority,
         ResolutionBudget, ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass,
         Reversibility, SelfHostingReview, SemanticCandidate, SemanticClosureClaim,
         SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
@@ -4145,6 +4259,12 @@ mod tests {
     fn intent_frame_preserves_caveat_and_requires_proof() -> Result<(), Box<dyn std::error::Error>>
     {
         let frame = IntentFrame {
+            id: IntentFrameId::new("blueprint.intent.caveat")?,
+            source: IntentSourceReference {
+                source_id: "blueprint.session.test".to_owned(),
+                context_id: "turn.1".to_owned(),
+            },
+            lineage: IntentLineage::Root,
             source_text: "Engineering should produce proof; novel truth needs an experiment."
                 .to_owned(),
             speech_act: IntentSpeechAct::Caveat,
@@ -4162,6 +4282,111 @@ mod tests {
         let mut missing_proof = frame;
         missing_proof.proof_obligations.clear();
         assert!(validate_intent_frame(&missing_proof).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn correction_lineage_invalidates_only_its_cone_and_blocks_stale_objectives()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let graph = graph()?;
+        let root = graph.nodes[0].reference();
+        let affected_goal = graph.nodes[1].reference();
+        let affected_decision = graph.nodes[2].reference();
+        let unaffected = graph.nodes[3].reference();
+        let prior_id = IntentFrameId::new("blueprint.intent.prior")?;
+        let response_id = IntentFrameId::new("blueprint.intent.response")?;
+        let correction_id = IntentFrameId::new("blueprint.intent.correction")?;
+        let source = |context_id: &str| IntentSourceReference {
+            source_id: "blueprint.session.test".to_owned(),
+            context_id: context_id.to_owned(),
+        };
+        let prior = IntentFrame {
+            id: prior_id.clone(),
+            source: source("turn.1"),
+            lineage: IntentLineage::Root,
+            source_text: "Compile the original outcome.".to_owned(),
+            speech_act: IntentSpeechAct::Request,
+            target_capability: "compile an outcome".to_owned(),
+            epistemic_status: IntentEpistemicStatus::Requested,
+            scope_change: IntentScopeChange::None,
+            expected_output: IntentExpectedOutput::Decision,
+            proof_requirement: IntentProofRequirement::None,
+            proof_obligations: Vec::new(),
+        };
+        let response = IntentFrame {
+            id: response_id.clone(),
+            source: source("turn.2"),
+            lineage: IntentLineage::RespondsTo {
+                prior_frame: prior_id.clone(),
+            },
+            source_text: "Add context without replacing the outcome.".to_owned(),
+            speech_act: IntentSpeechAct::Caveat,
+            target_capability: "compile an outcome".to_owned(),
+            epistemic_status: IntentEpistemicStatus::Caveated,
+            scope_change: IntentScopeChange::Narrow,
+            expected_output: IntentExpectedOutput::Decision,
+            proof_requirement: IntentProofRequirement::None,
+            proof_obligations: Vec::new(),
+        };
+        let correction = IntentFrame {
+            id: correction_id.clone(),
+            source: source("turn.3"),
+            lineage: IntentLineage::Supersedes {
+                prior_frame: prior_id.clone(),
+                invalidation_root: root,
+            },
+            source_text: "Replace the original outcome with the corrected outcome.".to_owned(),
+            speech_act: IntentSpeechAct::Correction,
+            target_capability: "compile the corrected outcome".to_owned(),
+            epistemic_status: IntentEpistemicStatus::Requested,
+            scope_change: IntentScopeChange::Supersede,
+            expected_output: IntentExpectedOutput::Decision,
+            proof_requirement: IntentProofRequirement::Deterministic,
+            proof_obligations: vec!["stale dependents are rejected".to_owned()],
+        };
+        let frames = vec![prior, response, correction];
+        validate_intent_frame_set(&frames)?;
+        let bytes = canonical_intent_frame_bytes(&frames[2])?;
+        assert!(std::str::from_utf8(&bytes)?.contains("turn.3"));
+        assert!(std::str::from_utf8(&bytes)?.contains("Supersedes"));
+
+        assert!(matches!(
+            invalidate_intent_correction(&frames, &response_id, &graph),
+            Err(EngineError::NotIntentCorrection(_))
+        ));
+        let result = invalidate_intent_correction(&frames, &correction_id, &graph)?;
+        assert_eq!(result.superseded_frame, prior_id);
+        assert_eq!(
+            result.invalidation.stale_nodes,
+            vec![affected_decision, affected_goal.clone()]
+        );
+        assert!(
+            validate_intent_objective_targets(&result.invalidation.graph, &[affected_goal])
+                .is_err()
+        );
+        assert!(
+            validate_intent_objective_targets(&result.invalidation.graph, &[unaffected]).is_ok()
+        );
+        let mut reordered_graph = graph.clone();
+        reordered_graph.nodes.reverse();
+        reordered_graph.edges.reverse();
+        let reordered = invalidate_intent_correction(&frames, &correction_id, &reordered_graph)?;
+        let canonical = canonical_graph_artifact_bytes(&compile_graph(
+            result.invalidation.graph.clone(),
+            "0.3.0",
+        )?)?;
+        let reordered_canonical =
+            canonical_graph_artifact_bytes(&compile_graph(reordered.invalidation.graph, "0.3.0")?)?;
+        assert_eq!(canonical, reordered_canonical);
+
+        let mut dangling = frames;
+        dangling[1].lineage = IntentLineage::RespondsTo {
+            prior_frame: IntentFrameId::new("blueprint.intent.missing")?,
+        };
+        assert!(matches!(
+            validate_intent_frame_set(&dangling),
+            Err(EngineError::UnknownIntentFrame(_))
+        ));
         Ok(())
     }
 }
