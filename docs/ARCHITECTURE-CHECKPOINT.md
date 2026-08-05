@@ -32,6 +32,8 @@ Status: foundation confirmed; full recursive runtime not yet proven.
   that reloads without changing packet state.
 - Restart continuation now retains and reloads a pre-state-bound selected loop
   decision, revalidates it against current state, and consumes it exactly once.
+- Failed bounded executions now require classified failed validation before a
+  repair objective can be compiled, and repairs are limited to packet closure.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -39,19 +41,18 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 
 These are explicit gates, not hidden assumptions:
 
-- verified bounded Codex execution and repair classification;
 - safe self-hosting and real-world outcome improvement.
 
 ## Current next objective
 
-Compile verified bounded Codex execution and repair classification:
+Compile safe self-hosting with frozen-corpus differential validation:
 
 ```text
-validated action packet
-→ isolated bounded execution
-→ deterministic validation
-→ accepted | classified repair
+trusted corpus
+→ candidate compilation
+→ deterministic differential
+→ human-gated promotion | rollback
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until bounded execution and repair classification are mechanically proven.
+validation until frozen-corpus self-hosting is mechanically proven.

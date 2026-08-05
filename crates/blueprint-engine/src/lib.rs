@@ -8,18 +8,18 @@ use blueprint_domain::{
     DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel, DecisionLifecycle,
     DerivationConfidence, DerivationProvenance, DerivedGoalRecord, DifferentialDifference,
     DifferentialReport, EvidenceObservationState, EvidenceQualification,
-    EvidenceQualificationFailure, FrozenCorpusManifest, GoalCompilation, GoalId,
-    GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
-    IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId, NodeRef,
-    NodeStatus, NovelClaimDisposition, NovelClaimLifecycle, ObservationRequirement,
-    OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
-    OutcomeProofRelationshipKind, PassId, ProjectSource, QualifiedEvidenceRecord, QuestionId,
-    Relationship, ResolutionBudgetDimension, ResolutionDisposition, ResolutionPacket,
-    ResolvedPhrase, SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
-    SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef,
-    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchMutation,
-    WorkbenchMutationProposal, WorkbenchOperationDisposition, WorkbenchOperationResult,
-    WorkbenchProjection,
+    EvidenceQualificationFailure, ExecutionRecord, ExecutionStatus, FrozenCorpusManifest,
+    GoalCompilation, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource,
+    GraphState, HoleReason, IntentFrame, IntentFrameId, IntentLineage, LoopDecision,
+    LoopStopReason, NodeId, NodeRef, NodeStatus, NovelClaimDisposition, NovelClaimLifecycle,
+    ObservationRequirement, OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord,
+    OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId, ProjectSource,
+    QualifiedEvidenceRecord, QuestionId, Relationship, ResolutionBudgetDimension,
+    ResolutionDisposition, ResolutionPacket, ResolvedPhrase, SelfHostingPromotion,
+    SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
+    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
+    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -1543,6 +1543,54 @@ pub fn canonical_continuation_record_bytes(
         .map_err(|error| EngineError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Compiles one failed bounded execution into a repair objective limited to its packet closure.
+pub fn compile_bounded_repair_objective(
+    record: &ExecutionRecord,
+    packet: &ActionPacket,
+    repair: NodeRef,
+) -> Result<BuildObjective, EngineError> {
+    blueprint_validation::validate_execution_record(record)?;
+    let Some(failure_class) = record.failure_class else {
+        return Err(EngineError::InvalidActionContract {
+            field: "failed_execution_record",
+        });
+    };
+    if !matches!(
+        record.status,
+        ExecutionStatus::Rejected | ExecutionStatus::RepairRequired
+    ) || !record
+        .validations
+        .iter()
+        .any(|validation| !validation.passed)
+    {
+        return Err(EngineError::InvalidActionContract {
+            field: "failed_execution_record",
+        });
+    }
+    if record.packet != packet.packet {
+        return Err(EngineError::InvalidActionContract {
+            field: "execution_packet",
+        });
+    }
+    canonical_action_packet_bytes(packet)?;
+    let objective = BuildObjective {
+        objective: repair,
+        source_outcome: packet.objective.clone(),
+        proof_obligations: packet.requirements.clone(),
+        decisions: packet.decisions.clone(),
+        architecture_change: packet.affected_architecture.clone(),
+        dependency_closure: packet.requirements.clone(),
+        expected_repository_delta: packet.allowed_paths.clone(),
+        completion_evidence: packet.required_commands.clone(),
+        reversibility: packet.reversibility,
+        priority: "bounded-repair".to_owned(),
+        risk: format!("classified-{failure_class:?}"),
+        status: blueprint_domain::ObjectiveStatus::Ready,
+    };
+    validate_build_objective(&objective)?;
+    Ok(objective)
 }
 
 /// Compares candidate bytes against a frozen corpus without allowing the
@@ -3172,18 +3220,19 @@ mod tests {
         canonical_graph_artifact_bytes, canonical_intent_frame_bytes,
         canonical_outcome_proof_bytes, canonical_resolution_packet_bytes,
         canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
-        compile_chair_rental_decision, compile_controlled_goal_source, compile_goal_proposal,
-        compile_graph, compile_outcome_proof_contract, compile_project,
-        compile_trusted_validator_artifact, compile_workbench_projection,
-        compile_workbench_projection_with_loop, dependency_cone, dependent_goals_for_obligation,
-        evaluate_workbench_mutation, invalidate_intent_correction, invalidate_transitively,
-        lowercase_hex, prepare_continuation, promote_self_hosting_promotion, qualify_evidence,
-        record_self_hosting_promotion, resume_continuation, rollback_self_hosting_promotion,
-        select_ready_objective, tests_for, unaffected_by, validate_build_objective,
-        validate_compilation_targets, validate_decision_kernel, validate_frozen_corpus_manifest,
-        validate_intent_frame, validate_intent_frame_set, validate_intent_objective_targets,
-        validate_resolution_packet, validate_resolution_packet_dependency_cone,
-        validate_self_hosting_review, validate_trusted_validator_artifact, verify_novel_claim,
+        compile_bounded_repair_objective, compile_chair_rental_decision,
+        compile_controlled_goal_source, compile_goal_proposal, compile_graph,
+        compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
+        compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
+        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_intent_correction,
+        invalidate_transitively, lowercase_hex, prepare_continuation,
+        promote_self_hosting_promotion, qualify_evidence, record_self_hosting_promotion,
+        resume_continuation, rollback_self_hosting_promotion, select_ready_objective, tests_for,
+        unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
+        validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
+        validate_resolution_packet_dependency_cone, validate_self_hosting_review,
+        validate_trusted_validator_artifact, verify_novel_claim,
     };
     use blueprint_domain::{
         ActionPacket, BoundedExperiment, BuildLoopState, BuildObjective, CandidateDisposition,
@@ -3191,19 +3240,19 @@ mod tests {
         ContinuationStatus, ControlledGoalReadiness, ControlledGoalSource, ControlledSourceSegment,
         ControlledSourceSegmentKind, CorpusEntry, DecisionLifecycle, DecisionPhrase,
         DifferentialReport, EdgeId, EvidenceAuthority, EvidenceFreshness, EvidenceObservationState,
-        EvidenceQualificationFailure, EvidenceReliability, ExperimentObservation,
-        FrozenCorpusManifest, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness,
-        GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IntentEpistemicStatus,
-        IntentExpectedOutput, IntentFrame, IntentFrameId, IntentLineage, IntentProofRequirement,
-        IntentScopeChange, IntentSourceReference, IntentSpeechAct, InvalidationDirection,
-        LoopDecision, LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, NovelClaimDisposition,
-        NovelClaimLifecycle, ObjectiveStatus, ObservationRequirement, PassId, ProjectSource,
-        PromotionDisposition, QualifiedEvidenceRecord, QuestionId, Relationship,
-        ResolutionAuthority, ResolutionBudget, ResolutionBudgetDimension, ResolutionDisposition,
-        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
-        SelfHostingReview, SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus,
-        SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
-        ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
+        EvidenceQualificationFailure, EvidenceReliability, ExecutionRecord, ExecutionStatus,
+        ExperimentObservation, FailureClass, FrozenCorpusManifest, GoalId, GoalInteractionArtifact,
+        GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState,
+        IntentEpistemicStatus, IntentExpectedOutput, IntentFrame, IntentFrameId, IntentLineage,
+        IntentProofRequirement, IntentScopeChange, IntentSourceReference, IntentSpeechAct,
+        InvalidationDirection, LoopDecision, LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus,
+        NovelClaimDisposition, NovelClaimLifecycle, ObjectiveStatus, ObservationRequirement,
+        PassId, ProjectSource, PromotionDisposition, QualifiedEvidenceRecord, QuestionId,
+        Relationship, ResolutionAuthority, ResolutionBudget, ResolutionBudgetDimension,
+        ResolutionDisposition, ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass,
+        Reversibility, SelfHostingReview, SemanticCandidate, SemanticClosureClaim,
+        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
+        TermVersion, ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
         WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
@@ -3973,6 +4022,75 @@ mod tests {
             },
         )?;
         assert_eq!(compiled.objective, objective.objective);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_execution_compiles_only_a_dependency_bounded_repair()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let node = |id: &str| {
+            Ok::<_, Box<dyn std::error::Error>>(NodeRef {
+                id: NodeId::new(id)?,
+                version: TermVersion::new(1)?,
+            })
+        };
+        let packet = ActionPacket {
+            packet: node("blueprint.packet.repair")?,
+            objective: node("blueprint.objective.repair")?,
+            governing_terms: Vec::new(),
+            requirements: vec![node("blueprint.requirement.repair")?],
+            decisions: Vec::new(),
+            affected_architecture: Vec::new(),
+            allowed_paths: vec!["crates/demo/src/lib.rs".to_owned()],
+            forbidden_paths: vec!["migrations".to_owned()],
+            required_interfaces: vec!["Demo::run".to_owned()],
+            invariants: vec!["preserve closure".to_owned()],
+            non_goals: vec!["no autonomous retry".to_owned()],
+            required_commands: vec!["cargo test -p demo".to_owned()],
+            acceptance_tests: vec!["repair test".to_owned()],
+            known_holes: Vec::new(),
+            execution_budget: "one repair".to_owned(),
+            reversibility: Reversibility::Reversible,
+            source_artifact_hash: "a".repeat(64),
+        };
+        let record = ExecutionRecord {
+            execution: node("blueprint.execution.repair")?,
+            packet: packet.packet.clone(),
+            baseline_commit: "baseline".to_owned(),
+            worktree: "/tmp/repair".to_owned(),
+            configuration: "bounded".to_owned(),
+            allowed_paths: packet.allowed_paths.clone(),
+            commands: packet.required_commands.clone(),
+            candidate_commit: Some("candidate".to_owned()),
+            validations: vec![ValidationResult {
+                validator: "cargo-test".to_owned(),
+                obligation: "repair test".to_owned(),
+                passed: false,
+                evidence: "failed deterministically".to_owned(),
+            }],
+            status: ExecutionStatus::Rejected,
+            failure_class: Some(FailureClass::Validator),
+        };
+        let repair = compile_bounded_repair_objective(
+            &record,
+            &packet,
+            node("blueprint.objective.repair.validator")?,
+        )?;
+        assert_eq!(repair.dependency_closure, packet.requirements);
+        assert_eq!(repair.expected_repository_delta, packet.allowed_paths);
+
+        let mut accepted = record;
+        accepted.status = ExecutionStatus::Accepted;
+        accepted.validations[0].passed = true;
+        accepted.failure_class = None;
+        assert!(
+            compile_bounded_repair_objective(
+                &accepted,
+                &packet,
+                node("blueprint.objective.no-repair")?,
+            )
+            .is_err()
+        );
         Ok(())
     }
 
