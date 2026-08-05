@@ -6,7 +6,7 @@ use blueprint_domain::{
     DecisionLifecycle, DerivationConfidence, DerivationProvenance, DerivedGoalRecord,
     DifferentialDifference, DifferentialReport, FrozenCorpusManifest, GoalCompilation, GoalId,
     GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
-    LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
+    IntentFrame, LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
     OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
     PassId, ProjectSource, QuestionId, Relationship, ResolutionPacket, ResolvedPhrase,
     SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
@@ -142,6 +142,9 @@ pub enum EngineError {
     /// A resolution packet violated its bounded, reviewable contract.
     #[error("invalid resolution packet: {0}")]
     InvalidResolutionPacket(&'static str),
+    /// An intent frame omitted required provenance or proof obligations.
+    #[error("invalid intent frame: {0}")]
+    InvalidIntentFrame(&'static str),
     /// Typed graph validation failed before traversal or serialization.
     #[error(transparent)]
     GraphValidation(#[from] ValidationError),
@@ -866,6 +869,49 @@ pub fn validate_resolution_packet(packet: &ResolutionPacket) -> Result<(), Engin
         ));
     }
     Ok(())
+}
+
+/// Validates a context-bearing intent frame before it can drive a compiler
+/// objective. Discourse metadata never substitutes for the required proof.
+pub fn validate_intent_frame(frame: &IntentFrame) -> Result<(), EngineError> {
+    if frame.source_text.trim().is_empty() {
+        return Err(EngineError::InvalidIntentFrame("source_text is empty"));
+    }
+    if frame.target_capability.trim().is_empty() {
+        return Err(EngineError::InvalidIntentFrame(
+            "target_capability is empty",
+        ));
+    }
+    if frame
+        .proof_obligations
+        .iter()
+        .any(|obligation| obligation.trim().is_empty())
+    {
+        return Err(EngineError::InvalidIntentFrame(
+            "proof_obligations contains an empty entry",
+        ));
+    }
+    if !matches!(
+        frame.proof_requirement,
+        blueprint_domain::IntentProofRequirement::None
+    ) && frame.proof_obligations.is_empty()
+    {
+        return Err(EngineError::InvalidIntentFrame(
+            "proof requirement has no obligations",
+        ));
+    }
+    Ok(())
+}
+
+/// Produces deterministic bytes for an accepted intent frame.
+pub fn canonical_intent_frame_bytes(frame: &IntentFrame) -> Result<Vec<u8>, EngineError> {
+    validate_intent_frame(frame)?;
+    let mut canonical = frame.clone();
+    canonical.proof_obligations.sort();
+    let mut bytes = serde_json::to_vec(&canonical)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// Validates and canonically serializes an immutable M6 action packet.
@@ -2616,29 +2662,30 @@ mod tests {
         apply_workbench_mutation, authorize_self_hosting_promotion, build_frozen_corpus_manifest,
         build_loop_state_hash, canonical_action_packet_bytes, canonical_artifact_bytes,
         canonical_decision_kernel_bytes, canonical_goal_interaction_bytes,
-        canonical_graph_artifact_bytes, canonical_outcome_proof_bytes,
-        canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
-        compile_chair_rental_decision, compile_goal_proposal, compile_graph,
+        canonical_graph_artifact_bytes, canonical_intent_frame_bytes,
+        canonical_outcome_proof_bytes, canonical_workbench_projection_bytes, compare_frozen_corpus,
+        compile_action_packet, compile_chair_rental_decision, compile_goal_proposal, compile_graph,
         compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
         compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
         dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_transitively,
         lowercase_hex, promote_self_hosting_promotion, record_self_hosting_promotion,
         rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
         validate_build_objective, validate_compilation_targets, validate_decision_kernel,
-        validate_frozen_corpus_manifest, validate_resolution_packet, validate_self_hosting_review,
-        validate_trusted_validator_artifact,
+        validate_frozen_corpus_manifest, validate_intent_frame, validate_resolution_packet,
+        validate_self_hosting_review, validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition, CorpusEntry,
         DecisionLifecycle, DecisionPhrase, DifferentialReport, EdgeId, FrozenCorpusManifest,
         GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
-        GraphEdge, GraphNode, GraphState, InvalidationDirection, LoopDecision, LoopStopReason,
-        NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId, ProjectSource,
-        PromotionDisposition, QuestionId, Relationship, ResolutionAuthority, ResolutionBudget,
-        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
-        SelfHostingReview, SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus,
-        SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
-        ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
+        GraphEdge, GraphNode, GraphState, IntentEpistemicStatus, IntentExpectedOutput, IntentFrame,
+        IntentProofRequirement, IntentScopeChange, IntentSpeechAct, InvalidationDirection,
+        LoopDecision, LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus,
+        PassId, ProjectSource, PromotionDisposition, QuestionId, Relationship, ResolutionAuthority,
+        ResolutionBudget, ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass,
+        Reversibility, SelfHostingReview, SemanticCandidate, SemanticClosureClaim,
+        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
+        TermVersion, ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
         WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
@@ -4091,6 +4138,30 @@ mod tests {
         let mut invalid = packet;
         invalid.recommended_resolution = Some("unlisted answer".to_owned());
         assert!(validate_resolution_packet(&invalid).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn intent_frame_preserves_caveat_and_requires_proof() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let frame = IntentFrame {
+            source_text: "Engineering should produce proof; novel truth needs an experiment."
+                .to_owned(),
+            speech_act: IntentSpeechAct::Caveat,
+            target_capability: "compile empirical resolution".to_owned(),
+            epistemic_status: IntentEpistemicStatus::Caveated,
+            scope_change: IntentScopeChange::Narrow,
+            expected_output: IntentExpectedOutput::EvidencePlan,
+            proof_requirement: IntentProofRequirement::Empirical,
+            proof_obligations: vec!["record an observation from the bounded experiment".to_owned()],
+        };
+        validate_intent_frame(&frame)?;
+        let bytes = canonical_intent_frame_bytes(&frame)?;
+        assert!(std::str::from_utf8(&bytes)?.contains("Caveat"));
+
+        let mut missing_proof = frame;
+        missing_proof.proof_obligations.clear();
+        assert!(validate_intent_frame(&missing_proof).is_err());
         Ok(())
     }
 }

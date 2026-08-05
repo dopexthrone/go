@@ -1902,6 +1902,105 @@ pub enum ResolutionHumanAction {
     Defer,
 }
 
+/// Discourse function carried by an intent source.
+///
+/// This is intentionally distinct from the truth of the sentence: a caveat
+/// can constrain a request, and a correction can supersede an earlier scope,
+/// without becoming an implementation decision by itself.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum IntentSpeechAct {
+    /// Requests a capability or change.
+    Request,
+    /// Corrects or refines previously compiled intent.
+    Correction,
+    /// Bounds a claim or request without asking for a new capability.
+    Caveat,
+    /// Proposes a claim that requires testing or evidence.
+    Hypothesis,
+    /// Explicitly changes the applicable scope.
+    ScopeBoundary,
+    /// Asks for an answer or resolution.
+    Question,
+}
+
+/// Epistemic role of the framed language.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum IntentEpistemicStatus {
+    /// A requested outcome or operation.
+    Requested,
+    /// A limitation on what may be claimed.
+    Caveated,
+    /// A proposed explanation or design claim.
+    Hypothetical,
+    /// A meaning that is not resolved yet.
+    Unresolved,
+    /// A claim supported by recorded evidence.
+    EvidenceBacked,
+}
+
+/// Scope effect of the current intent frame on already compiled context.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum IntentScopeChange {
+    /// The frame does not alter scope.
+    None,
+    /// The frame narrows the active scope.
+    Narrow,
+    /// The frame broadens the active scope.
+    Broaden,
+    /// The frame supersedes a prior scope or interpretation.
+    Supersede,
+}
+
+/// Expected compiler output implied by the framed intent.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum IntentExpectedOutput {
+    /// A bounded implementation plus deterministic proof.
+    ImplementationAndProof,
+    /// An evidence-acquisition or experiment plan.
+    EvidencePlan,
+    /// A compiled decision or recommendation.
+    Decision,
+    /// A reviewable explanation without mutation.
+    Explanation,
+    /// A human confirmation packet.
+    Confirmation,
+}
+
+/// Proof obligation attached to a framed intent.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum IntentProofRequirement {
+    /// Deterministic implementation evidence is required before acceptance.
+    Deterministic,
+    /// Reality-facing evidence must be acquired before the claim is accepted.
+    Empirical,
+    /// The frame is contextual only and does not authorize implementation.
+    None,
+}
+
+/// Context-bearing interpretation of one intent-source utterance.
+///
+/// The frame preserves discourse function and epistemic limits so a caveat or
+/// correction cannot accidentally replace the requested engineering outcome.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IntentFrame {
+    /// Original language retained as residue/provenance.
+    pub source_text: String,
+    /// Discourse function of the source language.
+    pub speech_act: IntentSpeechAct,
+    /// Capability or outcome the compiler is expected to address.
+    pub target_capability: String,
+    /// Epistemic role of the source language.
+    pub epistemic_status: IntentEpistemicStatus,
+    /// How this frame changes existing scope.
+    pub scope_change: IntentScopeChange,
+    /// Form of output the compiler must produce.
+    pub expected_output: IntentExpectedOutput,
+    /// Proof mode required before the output can be accepted.
+    pub proof_requirement: IntentProofRequirement,
+    /// Explicit obligations that make the requested output testable.
+    pub proof_obligations: Vec<String>,
+}
+
 /// Hard limits for evidence acquisition and reasoning spend.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ResolutionBudget {
