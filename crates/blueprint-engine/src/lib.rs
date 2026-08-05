@@ -10,14 +10,14 @@ use blueprint_domain::{
     EvidenceQualification, EvidenceQualificationFailure, FrozenCorpusManifest, GoalCompilation,
     GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState,
     HoleReason, IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId,
-    NodeRef, NodeStatus, ObservationRequirement, OutcomeProofContract, OutcomeProofKind,
-    OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId,
-    ProjectSource, QualifiedEvidenceRecord, QuestionId, Relationship, ResolutionPacket,
-    ResolvedPhrase, SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
-    SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef,
-    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchMutation,
-    WorkbenchMutationProposal, WorkbenchOperationDisposition, WorkbenchOperationResult,
-    WorkbenchProjection,
+    NodeRef, NodeStatus, NovelClaimDisposition, NovelClaimLifecycle, ObservationRequirement,
+    OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
+    OutcomeProofRelationshipKind, PassId, ProjectSource, QualifiedEvidenceRecord, QuestionId,
+    Relationship, ResolutionPacket, ResolvedPhrase, SelfHostingPromotion, SelfHostingReview,
+    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
+    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
+    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
+    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -155,6 +155,9 @@ pub enum EngineError {
     /// A typed evidence record omitted provenance required for qualification.
     #[error("invalid evidence record: {0}")]
     InvalidQualifiedEvidence(&'static str),
+    /// A novel-claim lifecycle omitted or contradicted required retained state.
+    #[error("invalid novel-claim lifecycle: {0}")]
+    InvalidNovelClaimLifecycle(&'static str),
     /// A lineage operation named a frame absent from the supplied authoritative set.
     #[error("intent frame `{0}` was not found")]
     UnknownIntentFrame(IntentFrameId),
@@ -1187,6 +1190,55 @@ pub fn qualify_evidence(
         admitted: failures.is_empty(),
         failures,
     })
+}
+
+/// Verifies one bounded novel-claim lifecycle without treating a prior as evidence.
+pub fn verify_novel_claim(
+    lifecycle: &NovelClaimLifecycle,
+) -> Result<NovelClaimDisposition, EngineError> {
+    if lifecycle.hypothesis.trim().is_empty()
+        || lifecycle.predicted_observation.trim().is_empty()
+        || lifecycle.falsification_condition.trim().is_empty()
+    {
+        return Err(EngineError::InvalidNovelClaimLifecycle(
+            "hypothesis controls are incomplete",
+        ));
+    }
+    if lifecycle.experiment_id.trim().is_empty()
+        || lifecycle.observation_experiment_id.trim().is_empty()
+        || lifecycle.experiment.permitted_actions.is_empty()
+        || lifecycle
+            .experiment
+            .permitted_actions
+            .iter()
+            .any(|action| action.trim().is_empty())
+        || lifecycle.experiment.resource_limit.trim().is_empty()
+        || lifecycle.experiment.observation_rule.trim().is_empty()
+        || lifecycle.experiment.stop_condition.trim().is_empty()
+    {
+        return Err(EngineError::InvalidNovelClaimLifecycle(
+            "bounded experiment controls are incomplete",
+        ));
+    }
+    if lifecycle.experiment_id != lifecycle.observation_experiment_id {
+        return Err(EngineError::InvalidNovelClaimLifecycle(
+            "observation provenance does not reference the bounded experiment",
+        ));
+    }
+    match lifecycle.observation {
+        blueprint_domain::ExperimentObservation::MatchesPrediction => {
+            Ok(NovelClaimDisposition::Accepted)
+        }
+        blueprint_domain::ExperimentObservation::Falsifies => Ok(NovelClaimDisposition::Rejected),
+        blueprint_domain::ExperimentObservation::Inconclusive => lifecycle
+            .escalation_requirement
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .map(|_| NovelClaimDisposition::Escalated)
+            .ok_or(EngineError::InvalidNovelClaimLifecycle(
+                "inconclusive result lacks escalation requirement",
+            )),
+    }
 }
 
 /// Produces deterministic bytes for an accepted intent frame.
@@ -2961,27 +3013,27 @@ mod tests {
         tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
         validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
         validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
-        validate_self_hosting_review, validate_trusted_validator_artifact,
+        validate_self_hosting_review, validate_trusted_validator_artifact, verify_novel_claim,
     };
     use blueprint_domain::{
-        ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition,
+        ActionPacket, BoundedExperiment, BuildLoopState, BuildObjective, CandidateDisposition,
         ClaimAdmissionDisposition, ClaimEvidenceRequirement, ClaimEvidenceState,
         ControlledGoalReadiness, ControlledGoalSource, ControlledSourceSegment,
         ControlledSourceSegmentKind, CorpusEntry, DecisionLifecycle, DecisionPhrase,
         DifferentialReport, EdgeId, EvidenceAuthority, EvidenceFreshness, EvidenceObservationState,
-        EvidenceQualificationFailure, EvidenceReliability, FrozenCorpusManifest, GoalId,
-        GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
-        GraphNode, GraphState, IntentEpistemicStatus, IntentExpectedOutput, IntentFrame,
-        IntentFrameId, IntentLineage, IntentProofRequirement, IntentScopeChange,
-        IntentSourceReference, IntentSpeechAct, InvalidationDirection, LoopDecision,
-        LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus,
-        ObservationRequirement, PassId, ProjectSource, PromotionDisposition,
-        QualifiedEvidenceRecord, QuestionId, Relationship, ResolutionAuthority, ResolutionBudget,
-        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
-        SelfHostingReview, SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus,
-        SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
-        ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
-        WorkbenchOperationDisposition,
+        EvidenceQualificationFailure, EvidenceReliability, ExperimentObservation,
+        FrozenCorpusManifest, GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness,
+        GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IntentEpistemicStatus,
+        IntentExpectedOutput, IntentFrame, IntentFrameId, IntentLineage, IntentProofRequirement,
+        IntentScopeChange, IntentSourceReference, IntentSpeechAct, InvalidationDirection,
+        LoopDecision, LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, NovelClaimDisposition,
+        NovelClaimLifecycle, ObjectiveStatus, ObservationRequirement, PassId, ProjectSource,
+        PromotionDisposition, QualifiedEvidenceRecord, QuestionId, Relationship,
+        ResolutionAuthority, ResolutionBudget, ResolutionHumanAction, ResolutionPacket,
+        ResolutionQuestionClass, Reversibility, SelfHostingReview, SemanticCandidate,
+        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
+        TermRef, TermStatus, TermVersion, ValidationResult, WorkbenchMutation,
+        WorkbenchMutationProposal, WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
@@ -4705,6 +4757,56 @@ mod tests {
                 EvidenceQualificationFailure::ObservationStateMismatch,
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn novel_claim_lifecycle_requires_bounded_provenance_and_preserves_terminal_outcomes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let experiment = BoundedExperiment {
+            permitted_actions: vec!["run fixture once".to_owned()],
+            resource_limit: "one deterministic fixture".to_owned(),
+            observation_rule: "compare output to the predeclared prediction".to_owned(),
+            stop_condition: "one fixture result".to_owned(),
+        };
+        let base = NovelClaimLifecycle {
+            hypothesis: "the compiler retains explicit escalation".to_owned(),
+            predicted_observation: "the fixture emits an escalation".to_owned(),
+            falsification_condition: "the fixture accepts inconclusive evidence".to_owned(),
+            experiment_id: "fixture.novel-claim.1".to_owned(),
+            experiment,
+            observation_experiment_id: "fixture.novel-claim.1".to_owned(),
+            observation: ExperimentObservation::MatchesPrediction,
+            escalation_requirement: None,
+        };
+        assert_eq!(verify_novel_claim(&base)?, NovelClaimDisposition::Accepted);
+
+        let mut falsified = base.clone();
+        falsified.observation = ExperimentObservation::Falsifies;
+        assert_eq!(
+            verify_novel_claim(&falsified)?,
+            NovelClaimDisposition::Rejected
+        );
+
+        let mut inconclusive = base.clone();
+        inconclusive.observation = ExperimentObservation::Inconclusive;
+        inconclusive.escalation_requirement =
+            Some("obtain a second authoritative fixture".to_owned());
+        assert_eq!(
+            verify_novel_claim(&inconclusive)?,
+            NovelClaimDisposition::Escalated
+        );
+
+        inconclusive.escalation_requirement = None;
+        assert!(verify_novel_claim(&inconclusive).is_err());
+
+        let mut mismatched_provenance = base.clone();
+        mismatched_provenance.observation_experiment_id = "fixture.novel-claim.2".to_owned();
+        assert!(verify_novel_claim(&mismatched_provenance).is_err());
+
+        let mut unbounded = base;
+        unbounded.experiment.permitted_actions.clear();
+        assert!(verify_novel_claim(&unbounded).is_err());
         Ok(())
     }
 }

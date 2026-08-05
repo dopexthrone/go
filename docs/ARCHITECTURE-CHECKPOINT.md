@@ -24,6 +24,9 @@ Status: foundation confirmed; full recursive runtime not yet proven.
   downgrade, or reject state.
 - Typed evidence qualification now checks provenance, authority, freshness,
   reliability, and observed-versus-inferred state before claim admission.
+- Novel claims now retain falsifiable controls, a bounded experiment, matching
+  observation provenance, and a deterministic accepted, rejected, or escalated
+  outcome without admitting priors as evidence.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -31,20 +34,20 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 
 These are explicit gates, not hidden assumptions:
 
-- hypothesis → experiment → observation → outcome verification;
+- deterministic ResolutionPacket persistence, dependency-cone validation,
+  budget stopping, and escalation;
 - restart/interruption stability across multiple compiler cycles;
 - safe self-hosting and real-world outcome improvement.
 
 ## Current next objective
 
-Compile the novel-claim lifecycle:
+Compile ResolutionPacket persistence and bounded resolution:
 
 ```text
-hypothesis
-→ bounded experiment
-→ observation
-→ outcome verification
+persisted packet
+→ dependency-cone validation
+→ budget stop | escalation
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until the novel-claim lifecycle is mechanically verified.
+validation until persisted bounded resolution is mechanically verified.

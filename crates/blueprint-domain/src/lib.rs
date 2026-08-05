@@ -1035,6 +1035,64 @@ pub struct EvidenceQualification {
     pub failures: Vec<EvidenceQualificationFailure>,
 }
 
+/// Classification of a bounded experiment observation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExperimentObservation {
+    /// The observation matches the predeclared prediction.
+    MatchesPrediction,
+    /// The observation satisfies the predeclared falsification condition.
+    Falsifies,
+    /// The experiment produced no decisive observation.
+    Inconclusive,
+}
+
+/// Terminal verification disposition for one novel claim.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NovelClaimDisposition {
+    /// The retained observation matches a verified bounded experiment prediction.
+    Accepted,
+    /// The retained observation satisfies the experiment's falsification condition.
+    Rejected,
+    /// Available bounded evidence is inconclusive and names its required next input.
+    Escalated,
+}
+
+/// Finite controls fixed before a novel-claim experiment produces an observation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BoundedExperiment {
+    /// Only actions explicitly listed here are permitted by the experiment.
+    pub permitted_actions: Vec<String>,
+    /// Finite resource limit assigned before the experiment starts.
+    pub resource_limit: String,
+    /// Predeclared rule that classifies a produced observation.
+    pub observation_rule: String,
+    /// Predeclared condition that ends the experiment.
+    pub stop_condition: String,
+}
+
+/// Pure, bounded lifecycle input for a falsifiable novel claim.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NovelClaimLifecycle {
+    /// Proposed claim, not accepted evidence.
+    pub hypothesis: String,
+    /// Predeclared matching observation.
+    pub predicted_observation: String,
+    /// Predeclared condition that rejects the hypothesis.
+    pub falsification_condition: String,
+    /// Stable identity of the one bounded experiment that tests this hypothesis.
+    pub experiment_id: String,
+    /// Finite experiment controls retained before observation.
+    pub experiment: BoundedExperiment,
+    /// Experiment identity retained with the observation provenance.
+    pub observation_experiment_id: String,
+    /// Retained experiment observation.
+    pub observation: ExperimentObservation,
+    /// Required next evidence or authority when the result is inconclusive.
+    pub escalation_requirement: Option<String>,
+}
+
 /// Evidence attached to a decision claim or alternative.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DecisionEvidence {
