@@ -1854,6 +1854,102 @@ pub struct GraphState {
     pub edges: Vec<GraphEdge>,
 }
 
+/// Classification that determines whether a question is evidence-solvable or
+/// must remain a human-authority gate.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum ResolutionQuestionClass {
+    /// A claim that can be checked against authoritative evidence.
+    Factual,
+    /// A claim testable through documentation, experiments, or prototypes.
+    Technical,
+    /// A claim derivable from the repository or compiled dependency graph.
+    RepositoryDerived,
+    /// A claim whose answer depends on upstream compiled state.
+    DependencyDerived,
+    /// A provider or capability comparison question.
+    ToolSelection,
+    /// A question about bounded cost, value, or resource trade-offs.
+    Economic,
+    /// A forecast that must retain uncertainty and later validation.
+    Predictive,
+    /// A policy, preference, authorization, value, or irreversible-risk question.
+    HumanAuthority,
+}
+
+/// Authority required before a resolution may govern a consequential action.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum ResolutionAuthority {
+    /// Evidence and deterministic checks are sufficient for a recommendation.
+    Evidence,
+    /// A permitted human must decide or explicitly authorize.
+    Human,
+}
+
+/// Explicit action requested from the human after resolution work is complete.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum ResolutionHumanAction {
+    /// Accept the recommended resolution without changing it.
+    Confirm,
+    /// Reject the recommendation.
+    Reject,
+    /// Choose one of the compiled alternatives.
+    SelectAlternative,
+    /// Supply evidence unavailable to the planner.
+    SupplyEvidence,
+    /// Grant authority for a consequential or irreversible step.
+    Authorize,
+    /// Defer the decision while preserving the packet and uncertainty.
+    Defer,
+}
+
+/// Hard limits for evidence acquisition and reasoning spend.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ResolutionBudget {
+    /// Maximum model tokens allocated to this packet.
+    pub max_tokens: u64,
+    /// Maximum wall-clock seconds allocated to this packet.
+    pub max_wall_clock_seconds: u64,
+    /// Maximum external capability/tool calls.
+    pub max_tool_calls: u32,
+    /// Maximum permitted external spend in minor currency units.
+    pub max_external_cost_minor: u64,
+}
+
+/// Reviewable result of compiler-led question resolution.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ResolutionPacket {
+    /// Stable question identity.
+    pub question: QuestionId,
+    /// Why resolving this question matters.
+    pub why_it_matters: String,
+    /// Dependency nodes affected by the answer.
+    pub affected_dependency_cone: Vec<NodeRef>,
+    /// How the question should be solved.
+    pub question_class: ResolutionQuestionClass,
+    /// Authority required before the answer can govern action.
+    pub required_authority: ResolutionAuthority,
+    /// Evidence the planner sought.
+    pub evidence_sought: Vec<String>,
+    /// Evidence actually obtained, retaining provenance text or references.
+    pub evidence_obtained: Vec<String>,
+    /// Candidate answers, ordered canonically by the compiler.
+    pub candidate_resolutions: Vec<String>,
+    /// Counterexamples tested against the candidates.
+    pub counterexamples: Vec<String>,
+    /// Consequences traced from the recommendation.
+    pub consequences: Vec<String>,
+    /// Uncertainty that remains after bounded resolution.
+    pub unresolved_uncertainty: Vec<String>,
+    /// Compute and external limits used by the planner.
+    pub budget: ResolutionBudget,
+    /// Compute actually consumed.
+    pub compute_consumed: ResolutionBudget,
+    /// Recommended candidate, if one survived validation.
+    pub recommended_resolution: Option<String>,
+    /// The next human-authority operation.
+    pub requested_human_action: ResolutionHumanAction,
+}
+
 fn validate_hierarchical_id(kind: &'static str, value: &str) -> Result<(), IdentifierError> {
     if value.is_empty() {
         return Err(IdentifierError::Empty);

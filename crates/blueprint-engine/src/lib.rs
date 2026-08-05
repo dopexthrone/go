@@ -8,11 +8,12 @@ use blueprint_domain::{
     GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
     LoopDecision, LoopStopReason, NodeId, NodeRef, NodeStatus, OutcomeProofContract,
     OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind,
-    PassId, ProjectSource, QuestionId, Relationship, ResolvedPhrase, SelfHostingPromotion,
-    SelfHostingReview, SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
-    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
-    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
-    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
+    PassId, ProjectSource, QuestionId, Relationship, ResolutionPacket, ResolvedPhrase,
+    SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
+    SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef,
+    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchMutation,
+    WorkbenchMutationProposal, WorkbenchOperationDisposition, WorkbenchOperationResult,
+    WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -138,6 +139,9 @@ pub enum EngineError {
     /// Empty compiler version would make artifact identity unreconstructable.
     #[error("compiler version must not be empty")]
     EmptyCompilerVersion,
+    /// A resolution packet violated its bounded, reviewable contract.
+    #[error("invalid resolution packet: {0}")]
+    InvalidResolutionPacket(&'static str),
     /// Typed graph validation failed before traversal or serialization.
     #[error(transparent)]
     GraphValidation(#[from] ValidationError),
@@ -822,6 +826,44 @@ pub fn validate_build_objective(objective: &BuildObjective) -> Result<(), Engine
         return Err(EngineError::InvalidActionContract {
             field: "completion_evidence",
         });
+    }
+    Ok(())
+}
+
+/// Validates the first compiler-core resolution packet before canonicalization.
+///
+/// This pass deliberately does not select a provider or make a human-authority
+/// decision. It only enforces boundedness, candidate traceability, and stable
+/// serialization inputs.
+pub fn validate_resolution_packet(packet: &ResolutionPacket) -> Result<(), EngineError> {
+    if packet.why_it_matters.trim().is_empty() {
+        return Err(EngineError::InvalidResolutionPacket(
+            "why_it_matters is empty",
+        ));
+    }
+    if packet.budget.max_tokens == 0
+        || packet.budget.max_wall_clock_seconds == 0
+        || packet.budget.max_tool_calls == 0
+    {
+        return Err(EngineError::InvalidResolutionPacket(
+            "resolution budget must be positive",
+        ));
+    }
+    if packet.compute_consumed.max_tokens > packet.budget.max_tokens
+        || packet.compute_consumed.max_wall_clock_seconds > packet.budget.max_wall_clock_seconds
+        || packet.compute_consumed.max_tool_calls > packet.budget.max_tool_calls
+        || packet.compute_consumed.max_external_cost_minor > packet.budget.max_external_cost_minor
+    {
+        return Err(EngineError::InvalidResolutionPacket(
+            "compute consumed exceeds resolution budget",
+        ));
+    }
+    if let Some(recommended) = &packet.recommended_resolution
+        && !packet.candidate_resolutions.contains(recommended)
+    {
+        return Err(EngineError::InvalidResolutionPacket(
+            "recommendation is not one of the candidates",
+        ));
     }
     Ok(())
 }
@@ -2583,7 +2625,7 @@ mod tests {
         lowercase_hex, promote_self_hosting_promotion, record_self_hosting_promotion,
         rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
         validate_build_objective, validate_compilation_targets, validate_decision_kernel,
-        validate_frozen_corpus_manifest, validate_self_hosting_review,
+        validate_frozen_corpus_manifest, validate_resolution_packet, validate_self_hosting_review,
         validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
@@ -2592,10 +2634,12 @@ mod tests {
         GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
         GraphEdge, GraphNode, GraphState, InvalidationDirection, LoopDecision, LoopStopReason,
         NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId, ProjectSource,
-        PromotionDisposition, Relationship, Reversibility, SelfHostingReview, SemanticCandidate,
-        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
-        TermRef, TermStatus, TermVersion, ValidationResult, WorkbenchMutation,
-        WorkbenchMutationProposal, WorkbenchOperationDisposition,
+        PromotionDisposition, QuestionId, Relationship, ResolutionAuthority, ResolutionBudget,
+        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
+        SelfHostingReview, SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus,
+        SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
+        WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
@@ -4009,6 +4053,44 @@ mod tests {
             rolled_back.status,
             blueprint_domain::PromotionStatus::RolledBack
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resolution_packet_is_bounded_and_recommendation_is_traceable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = ResolutionBudget {
+            max_tokens: 10_000,
+            max_wall_clock_seconds: 60,
+            max_tool_calls: 4,
+            max_external_cost_minor: 100,
+        };
+        let packet = ResolutionPacket {
+            question: QuestionId::new("blueprint.question.resolution")?,
+            why_it_matters: "Controls a downstream decision".to_owned(),
+            affected_dependency_cone: Vec::new(),
+            question_class: ResolutionQuestionClass::Technical,
+            required_authority: ResolutionAuthority::Evidence,
+            evidence_sought: vec!["vendor documentation".to_owned()],
+            evidence_obtained: vec!["versioned test result".to_owned()],
+            candidate_resolutions: vec!["use bounded adapter".to_owned()],
+            counterexamples: Vec::new(),
+            consequences: vec!["one interface changes".to_owned()],
+            unresolved_uncertainty: Vec::new(),
+            budget: budget.clone(),
+            compute_consumed: ResolutionBudget {
+                max_tokens: 100,
+                max_wall_clock_seconds: 1,
+                max_tool_calls: 1,
+                max_external_cost_minor: 0,
+            },
+            recommended_resolution: Some("use bounded adapter".to_owned()),
+            requested_human_action: ResolutionHumanAction::Confirm,
+        };
+        validate_resolution_packet(&packet)?;
+        let mut invalid = packet;
+        invalid.recommended_resolution = Some("unlisted answer".to_owned());
+        assert!(validate_resolution_packet(&invalid).is_err());
         Ok(())
     }
 }
