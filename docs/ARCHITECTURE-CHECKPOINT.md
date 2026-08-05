@@ -1,7 +1,7 @@
 # USC architecture checkpoint
 
 Date: 2026-08-04
-Status: foundation confirmed; full recursive runtime not yet proven.
+Status: compiler gates confirmed; live runtime integration remains separately unproven.
 
 ## Confirmed foundation
 
@@ -34,25 +34,29 @@ Status: foundation confirmed; full recursive runtime not yet proven.
   decision, revalidates it against current state, and consumes it exactly once.
 - Failed bounded executions now require classified failed validation before a
   repair objective can be compiled, and repairs are limited to packet closure.
+- Frozen-corpus self-hosting now proves deterministic candidate differential,
+  validator-bridge binding, mismatch blocking, human-gated promotion, and a
+  retained rollback path.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
 ## Not yet confirmed
 
-These are explicit gates, not hidden assumptions:
-
-- safe self-hosting and real-world outcome improvement.
+The eight compiler gates are mechanically confirmed by their signed releases.
+They do not prove a live Codex hook session beyond its direct and repeated
+synthetic invocation tests, nor do they prove real-world outcome improvement.
 
 ## Current next objective
 
-Compile safe self-hosting with frozen-corpus differential validation:
+Maintain the signed compiler checkpoint and compile any new live-runtime or
+world-facing claim as a separate evidence objective:
 
 ```text
-trusted corpus
-→ candidate compilation
-→ deterministic differential
-→ human-gated promotion | rollback
+new empirical or integration claim
+→ typed evidence requirement
+→ bounded experiment
+→ signed result
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until frozen-corpus self-hosting is mechanically proven.
+validation until its own mechanical and empirical gates are proven.
