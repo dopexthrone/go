@@ -22,6 +22,8 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 - Controlled goal sources now prove complete ordered segment coverage; their
   unknown and claim-evidence-presence gates mechanically preserve, block,
   downgrade, or reject state.
+- Typed evidence qualification now checks provenance, authority, freshness,
+  reliability, and observed-versus-inferred state before claim admission.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -29,21 +31,20 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 
 These are explicit gates, not hidden assumptions:
 
-- typed evidence provenance, authority, freshness, and reliability;
 - hypothesis → experiment → observation → outcome verification;
 - restart/interruption stability across multiple compiler cycles;
 - safe self-hosting and real-world outcome improvement.
 
 ## Current next objective
 
-Add typed evidence qualification:
+Compile the novel-claim lifecycle:
 
 ```text
-evidence provenance
-→ authority and freshness
-→ reliability and observed-versus-inferred state
-→ claim admission
+hypothesis
+→ bounded experiment
+→ observation
+→ outcome verification
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until typed evidence qualification is mechanically verified.
+validation until the novel-claim lifecycle is mechanically verified.

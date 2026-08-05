@@ -2,20 +2,22 @@
 
 use blueprint_domain::{
     ActionPacket, BlockingQuestion, BuildLoopState, BuildObjective, CandidateDisposition,
-    CandidateResolution, ClaimAdmissionDisposition, ClaimEvidenceState, ControlledClaimAdmission,
-    ControlledGoalCompilation, ControlledGoalReadiness, ControlledGoalSource,
-    ControlledSourceSegmentKind, DecisionAlternative, DecisionEvidence, DecisionId, DecisionKernel,
-    DecisionLifecycle, DerivationConfidence, DerivationProvenance, DerivedGoalRecord,
-    DifferentialDifference, DifferentialReport, FrozenCorpusManifest, GoalCompilation, GoalId,
-    GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState, HoleReason,
-    IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId, NodeRef,
-    NodeStatus, OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord,
-    OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId, ProjectSource, QuestionId,
-    Relationship, ResolutionPacket, ResolvedPhrase, SelfHostingPromotion, SelfHostingReview,
-    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
-    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
-    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
-    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
+    CandidateResolution, ClaimAdmissionDisposition, ClaimEvidenceRequirement, ClaimEvidenceState,
+    ControlledClaimAdmission, ControlledGoalCompilation, ControlledGoalReadiness,
+    ControlledGoalSource, ControlledSourceSegmentKind, DecisionAlternative, DecisionEvidence,
+    DecisionId, DecisionKernel, DecisionLifecycle, DerivationConfidence, DerivationProvenance,
+    DerivedGoalRecord, DifferentialDifference, DifferentialReport, EvidenceObservationState,
+    EvidenceQualification, EvidenceQualificationFailure, FrozenCorpusManifest, GoalCompilation,
+    GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GraphState,
+    HoleReason, IntentFrame, IntentFrameId, IntentLineage, LoopDecision, LoopStopReason, NodeId,
+    NodeRef, NodeStatus, ObservationRequirement, OutcomeProofContract, OutcomeProofKind,
+    OutcomeProofRecord, OutcomeProofRelationship, OutcomeProofRelationshipKind, PassId,
+    ProjectSource, QualifiedEvidenceRecord, QuestionId, Relationship, ResolutionPacket,
+    ResolvedPhrase, SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
+    SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef,
+    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchMutation,
+    WorkbenchMutationProposal, WorkbenchOperationDisposition, WorkbenchOperationResult,
+    WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -150,6 +152,9 @@ pub enum EngineError {
     /// A controlled goal source cannot prove complete inventory under its typed grammar.
     #[error("invalid controlled goal source: {0}")]
     InvalidControlledGoalSource(&'static str),
+    /// A typed evidence record omitted provenance required for qualification.
+    #[error("invalid evidence record: {0}")]
+    InvalidQualifiedEvidence(&'static str),
     /// A lineage operation named a frame absent from the supplied authoritative set.
     #[error("intent frame `{0}` was not found")]
     UnknownIntentFrame(IntentFrameId),
@@ -1144,6 +1149,44 @@ pub fn canonical_controlled_goal_compilation_bytes(
         .map_err(|error| EngineError::Serialization(error.to_string()))?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Qualifies one supplied evidence record before its claim can control compilation.
+pub fn qualify_evidence(
+    requirement: &ClaimEvidenceRequirement,
+    evidence: &QualifiedEvidenceRecord,
+) -> Result<EvidenceQualification, EngineError> {
+    if requirement.claim.trim().is_empty() {
+        return Err(EngineError::InvalidQualifiedEvidence("claim is empty"));
+    }
+    if evidence.statement.trim().is_empty() {
+        return Err(EngineError::InvalidQualifiedEvidence("statement is empty"));
+    }
+    let mut failures = Vec::new();
+    if evidence.source.trim().is_empty() {
+        failures.push(EvidenceQualificationFailure::MissingProvenance);
+    }
+    if evidence.authority < requirement.minimum_authority {
+        failures.push(EvidenceQualificationFailure::InsufficientAuthority);
+    }
+    if evidence.freshness < requirement.minimum_freshness {
+        failures.push(EvidenceQualificationFailure::InsufficientFreshness);
+    }
+    if evidence.reliability < requirement.minimum_reliability {
+        failures.push(EvidenceQualificationFailure::InsufficientReliability);
+    }
+    if requirement.observation_requirement == ObservationRequirement::ObservedOnly
+        && evidence.observation == EvidenceObservationState::Inferred
+    {
+        failures.push(EvidenceQualificationFailure::ObservationStateMismatch);
+    }
+    failures.sort();
+    Ok(EvidenceQualification {
+        claim: requirement.claim.clone(),
+        evidence: evidence.id.clone(),
+        admitted: failures.is_empty(),
+        failures,
+    })
 }
 
 /// Produces deterministic bytes for an accepted intent frame.
@@ -2913,28 +2956,31 @@ mod tests {
         compile_trusted_validator_artifact, compile_workbench_projection,
         compile_workbench_projection_with_loop, dependency_cone, dependent_goals_for_obligation,
         evaluate_workbench_mutation, invalidate_intent_correction, invalidate_transitively,
-        lowercase_hex, promote_self_hosting_promotion, record_self_hosting_promotion,
-        rollback_self_hosting_promotion, select_ready_objective, tests_for, unaffected_by,
-        validate_build_objective, validate_compilation_targets, validate_decision_kernel,
-        validate_frozen_corpus_manifest, validate_intent_frame, validate_intent_frame_set,
-        validate_intent_objective_targets, validate_resolution_packet,
+        lowercase_hex, promote_self_hosting_promotion, qualify_evidence,
+        record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
+        tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
+        validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
+        validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
         validate_self_hosting_review, validate_trusted_validator_artifact,
     };
     use blueprint_domain::{
         ActionPacket, BuildLoopState, BuildObjective, CandidateDisposition,
-        ClaimAdmissionDisposition, ClaimEvidenceState, ControlledGoalReadiness,
-        ControlledGoalSource, ControlledSourceSegment, ControlledSourceSegmentKind, CorpusEntry,
-        DecisionLifecycle, DecisionPhrase, DifferentialReport, EdgeId, FrozenCorpusManifest,
-        GoalId, GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus,
-        GraphEdge, GraphNode, GraphState, IntentEpistemicStatus, IntentExpectedOutput, IntentFrame,
+        ClaimAdmissionDisposition, ClaimEvidenceRequirement, ClaimEvidenceState,
+        ControlledGoalReadiness, ControlledGoalSource, ControlledSourceSegment,
+        ControlledSourceSegmentKind, CorpusEntry, DecisionLifecycle, DecisionPhrase,
+        DifferentialReport, EdgeId, EvidenceAuthority, EvidenceFreshness, EvidenceObservationState,
+        EvidenceQualificationFailure, EvidenceReliability, FrozenCorpusManifest, GoalId,
+        GoalInteractionArtifact, GoalProposal, GoalReadiness, GoalSource, GoalStatus, GraphEdge,
+        GraphNode, GraphState, IntentEpistemicStatus, IntentExpectedOutput, IntentFrame,
         IntentFrameId, IntentLineage, IntentProofRequirement, IntentScopeChange,
         IntentSourceReference, IntentSpeechAct, InvalidationDirection, LoopDecision,
-        LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus, PassId,
-        ProjectSource, PromotionDisposition, QuestionId, Relationship, ResolutionAuthority,
-        ResolutionBudget, ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass,
-        Reversibility, SelfHostingReview, SemanticCandidate, SemanticClosureClaim,
-        SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus,
-        TermVersion, ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
+        LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, ObjectiveStatus,
+        ObservationRequirement, PassId, ProjectSource, PromotionDisposition,
+        QualifiedEvidenceRecord, QuestionId, Relationship, ResolutionAuthority, ResolutionBudget,
+        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
+        SelfHostingReview, SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus,
+        SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
         WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
@@ -4614,6 +4660,50 @@ mod tests {
         empty_segment.segments[0].text.clear();
         assert!(
             compile_controlled_goal_source(&empty_segment, std::slice::from_ref(&term)).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_evidence_requires_provenance_qualification_and_observation_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let requirement = ClaimEvidenceRequirement {
+            claim: "chair occupancy is current".to_owned(),
+            minimum_authority: EvidenceAuthority::Authoritative,
+            minimum_freshness: EvidenceFreshness::Current,
+            minimum_reliability: EvidenceReliability::Verified,
+            observation_requirement: ObservationRequirement::ObservedOnly,
+        };
+        let evidence = QualifiedEvidenceRecord {
+            id: NodeRef {
+                id: NodeId::new("blueprint.evidence.occupancy")?,
+                version: TermVersion::new(1)?,
+            },
+            source: "studio.current-occupancy-export".to_owned(),
+            statement: "Chair one is occupied today.".to_owned(),
+            authority: EvidenceAuthority::Authoritative,
+            freshness: EvidenceFreshness::Current,
+            reliability: EvidenceReliability::Verified,
+            observation: EvidenceObservationState::Observed,
+        };
+        assert!(qualify_evidence(&requirement, &evidence)?.admitted);
+        let mut inferred = evidence;
+        inferred.source.clear();
+        inferred.authority = EvidenceAuthority::Delegated;
+        inferred.freshness = EvidenceFreshness::Historical;
+        inferred.reliability = EvidenceReliability::Limited;
+        inferred.observation = EvidenceObservationState::Inferred;
+        let rejected = qualify_evidence(&requirement, &inferred)?;
+        assert!(!rejected.admitted);
+        assert_eq!(
+            rejected.failures,
+            vec![
+                EvidenceQualificationFailure::MissingProvenance,
+                EvidenceQualificationFailure::InsufficientAuthority,
+                EvidenceQualificationFailure::InsufficientFreshness,
+                EvidenceQualificationFailure::InsufficientReliability,
+                EvidenceQualificationFailure::ObservationStateMismatch,
+            ]
         );
         Ok(())
     }

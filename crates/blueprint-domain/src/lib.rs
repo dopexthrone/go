@@ -918,6 +918,123 @@ pub enum DecisionSideState {
     Rejected,
 }
 
+/// Ordered authority class supplied for one evidence record.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceAuthority {
+    /// The source cannot support an admitted claim.
+    Untrusted,
+    /// The source is authorized only through a declared delegation.
+    Delegated,
+    /// The source is authoritative for its declared claim scope.
+    Authoritative,
+}
+
+/// Ordered temporal state used by evidence qualification.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceFreshness {
+    /// The evidence is retained but does not meet a currentness requirement.
+    Historical,
+    /// The evidence meets the supplied currentness requirement.
+    Current,
+}
+
+/// Ordered qualitative evidence-quality class without numeric confidence.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceReliability {
+    /// The evidence cannot support admission.
+    Insufficient,
+    /// The evidence supports only requirements accepting limited quality.
+    Limited,
+    /// The evidence meets a verified quality threshold.
+    Verified,
+}
+
+/// Distinguishes direct observation from an inference derived from evidence.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceObservationState {
+    /// The stated value is directly present in the evidence source.
+    Observed,
+    /// The stated value was derived from evidence, rules, or another claim.
+    Inferred,
+}
+
+/// Required observation state for admitting a claim.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationRequirement {
+    /// Only direct observations may admit the claim.
+    ObservedOnly,
+    /// Either direct observation or explicitly marked inference may admit it.
+    ObservedOrInferred,
+}
+
+/// One provenance-bearing evidence record presented for claim qualification.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct QualifiedEvidenceRecord {
+    /// Stable evidence identity retained in the qualification result.
+    pub id: NodeRef,
+    /// Inspectable source reference establishing provenance.
+    pub source: String,
+    /// Bounded statement directly observed or inferred from the source.
+    pub statement: String,
+    /// Authorization class supplied for the source.
+    pub authority: EvidenceAuthority,
+    /// Currentness state supplied for the evidence.
+    pub freshness: EvidenceFreshness,
+    /// Qualitative quality class supplied for the evidence.
+    pub reliability: EvidenceReliability,
+    /// Whether the statement is observed or inferred.
+    pub observation: EvidenceObservationState,
+}
+
+/// Explicit qualification requirements for one compiler claim.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClaimEvidenceRequirement {
+    /// Bounded claim that cannot control compilation until admitted.
+    pub claim: String,
+    /// Minimum source authority required for this claim.
+    pub minimum_authority: EvidenceAuthority,
+    /// Minimum freshness required for this claim.
+    pub minimum_freshness: EvidenceFreshness,
+    /// Minimum reliability required for this claim.
+    pub minimum_reliability: EvidenceReliability,
+    /// Whether inference is permitted for this claim.
+    pub observation_requirement: ObservationRequirement,
+}
+
+/// Deterministic reason a record could not admit a claim.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceQualificationFailure {
+    /// The source reference is absent and provenance cannot be reconstructed.
+    MissingProvenance,
+    /// The supplied source authority is below the claim requirement.
+    InsufficientAuthority,
+    /// The supplied evidence freshness is below the claim requirement.
+    InsufficientFreshness,
+    /// The supplied evidence reliability is below the claim requirement.
+    InsufficientReliability,
+    /// An inferred state was offered for an observed-only claim.
+    ObservationStateMismatch,
+}
+
+/// Evidence-admission result retained before a claim can control compilation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EvidenceQualification {
+    /// Claim requirement evaluated by this result.
+    pub claim: String,
+    /// Exact evidence identity evaluated for the claim.
+    pub evidence: NodeRef,
+    /// Whether this record may admit the claim.
+    pub admitted: bool,
+    /// Every deterministic failed qualification dimension in canonical order.
+    pub failures: Vec<EvidenceQualificationFailure>,
+}
+
 /// Evidence attached to a decision claim or alternative.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DecisionEvidence {
