@@ -27,6 +27,9 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 - Novel claims now retain falsifiable controls, a bounded experiment, matching
   observation provenance, and a deterministic accepted, rejected, or escalated
   outcome without admitting priors as evidence.
+- ResolutionPackets now retain an authoritative graph root and exact dependency
+  cone, a bounded terminal disposition, and canonical Git-backed persistence
+  that reloads without changing packet state.
 - Signed baseline evidence is preserved through
   `blueprint-intent-rails-v0.1.0` and earlier milestone tags.
 
@@ -34,20 +37,20 @@ Status: foundation confirmed; full recursive runtime not yet proven.
 
 These are explicit gates, not hidden assumptions:
 
-- deterministic ResolutionPacket persistence, dependency-cone validation,
-  budget stopping, and escalation;
 - restart/interruption stability across multiple compiler cycles;
+- verified bounded Codex execution and repair classification;
 - safe self-hosting and real-world outcome improvement.
 
 ## Current next objective
 
-Compile ResolutionPacket persistence and bounded resolution:
+Compile restart/interruption and multi-cycle continuation proofs:
 
 ```text
-persisted packet
-→ dependency-cone validation
-→ budget stop | escalation
+persisted authoritative state
+→ interrupted cycle
+→ resumed cycle
+→ identical valid continuation
 ```
 
 Do not expand provider catalogs, autonomous execution, or Tattoo AI OS
-validation until persisted bounded resolution is mechanically verified.
+validation until restart and interruption continuation are mechanically proven.

@@ -2402,6 +2402,32 @@ pub struct ResolutionBudget {
     pub max_external_cost_minor: u64,
 }
 
+/// A bounded resource dimension that stopped one resolution packet.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolutionBudgetDimension {
+    /// The packet exhausted its permitted model-token allocation.
+    Tokens,
+    /// The packet exhausted its permitted wall-clock allocation.
+    WallClock,
+    /// The packet exhausted its permitted tool-call allocation.
+    ToolCalls,
+    /// The packet exhausted its permitted external-cost allocation.
+    ExternalCost,
+}
+
+/// Terminal state of a bounded ResolutionPacket.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolutionDisposition {
+    /// A recommendation remained within budget and passed validation.
+    Recommended,
+    /// A resource bound was reached and no recommendation may control action.
+    BudgetStopped,
+    /// Evidence or authority is insufficient and a named next input is required.
+    Escalated,
+}
+
 /// Reviewable result of compiler-led question resolution.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ResolutionPacket {
@@ -2411,6 +2437,8 @@ pub struct ResolutionPacket {
     pub why_it_matters: String,
     /// Dependency nodes affected by the answer.
     pub affected_dependency_cone: Vec<NodeRef>,
+    /// Exact authoritative graph node from which the dependency cone is derived.
+    pub dependency_root: NodeRef,
     /// How the question should be solved.
     pub question_class: ResolutionQuestionClass,
     /// Authority required before the answer can govern action.
@@ -2433,6 +2461,12 @@ pub struct ResolutionPacket {
     pub compute_consumed: ResolutionBudget,
     /// Recommended candidate, if one survived validation.
     pub recommended_resolution: Option<String>,
+    /// Explicit terminal outcome after bounded resolution.
+    pub disposition: ResolutionDisposition,
+    /// Every canonical budget dimension that stopped the packet.
+    pub stopped_dimensions: Vec<ResolutionBudgetDimension>,
+    /// Required next evidence or authority when the packet escalates.
+    pub escalation_requirement: Option<String>,
     /// The next human-authority operation.
     pub requested_human_action: ResolutionHumanAction,
 }

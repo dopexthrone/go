@@ -6,10 +6,11 @@ use blueprint_domain::{
     DerivationProvenance, DifferentialReport, EdgeId, ExecutionRecord, FrozenCorpusManifest,
     GoalId, GoalSource, GoalStatus, GraphEdge, GraphNode, GraphState, IdentifierError,
     InvalidationDirection, NodeId, NodeKind, NodeRef, NodeStatus, OutcomeProofContract,
-    ProjectSource, Relationship, RepositoryChangeCone, RepositoryFact, RepositoryFactKind,
-    RepositoryIndex, SelfHostingPromotion, SelfHostingReview, SemanticTerm, SourceHash, SourceRef,
-    TermId, TermRef, TermStatus, TermVersion, TrustedValidatorArtifact,
-    WorkbenchApplicationEvidence, WorkbenchOperationResult, WorkbenchProjection,
+    ProjectSource, QuestionId, Relationship, RepositoryChangeCone, RepositoryFact,
+    RepositoryFactKind, RepositoryIndex, ResolutionPacket, SelfHostingPromotion, SelfHostingReview,
+    SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+    TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchOperationResult,
+    WorkbenchProjection,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -602,6 +603,40 @@ pub fn read_outcome_proof_contract(
     })?;
     serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
         kind: "outcome-proof JSON",
+        message: error.to_string(),
+    })
+}
+
+/// Writes one graph-validated ResolutionPacket to its Git-backed canonical path.
+pub fn write_resolution_packet(
+    root: &Path,
+    packet: &ResolutionPacket,
+    bytes: &[u8],
+) -> Result<PathBuf, SourceError> {
+    let directory = root.join(".blueprint/resolution-packets");
+    create_dir_all(&directory)?;
+    let path = directory.join(format!("{}.json", packet.question.as_str()));
+    fs::write(&path, bytes).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+/// Loads one Git-backed ResolutionPacket by its exact question identity.
+pub fn read_resolution_packet(
+    root: &Path,
+    question: &QuestionId,
+) -> Result<ResolutionPacket, SourceError> {
+    let path = root
+        .join(".blueprint/resolution-packets")
+        .join(format!("{}.json", question.as_str()));
+    let bytes = fs::read(&path).map_err(|source| SourceError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| SourceError::InvalidToml {
+        kind: "resolution-packet JSON",
         message: error.to_string(),
     })
 }
@@ -2358,14 +2393,15 @@ mod tests {
         read_all_workbench_operation_results, read_architecture_snapshot, read_build_loop_state,
         read_build_objective, read_decision_kernel, read_differential_report,
         read_execution_record, read_frozen_corpus_manifest, read_outcome_proof_contract,
-        read_repository_index, read_self_hosting_promotion, read_self_hosting_review,
-        read_trusted_validator_artifact, read_workbench_application_evidence,
-        read_workbench_operation_result, read_workbench_projection, render_goal, render_graph_edge,
-        render_graph_node, render_term, repository_change_cone, run_bounded_command,
-        write_action_packet, write_architecture_snapshot, write_build_loop_state,
-        write_build_objective, write_decision_kernel, write_differential_report,
-        write_execution_record, write_frozen_corpus_manifest, write_outcome_proof_contract,
-        write_repository_index, write_self_hosting_promotion, write_self_hosting_review,
+        read_repository_index, read_resolution_packet, read_self_hosting_promotion,
+        read_self_hosting_review, read_trusted_validator_artifact,
+        read_workbench_application_evidence, read_workbench_operation_result,
+        read_workbench_projection, render_goal, render_graph_edge, render_graph_node, render_term,
+        repository_change_cone, run_bounded_command, write_action_packet,
+        write_architecture_snapshot, write_build_loop_state, write_build_objective,
+        write_decision_kernel, write_differential_report, write_execution_record,
+        write_frozen_corpus_manifest, write_outcome_proof_contract, write_repository_index,
+        write_resolution_packet, write_self_hosting_promotion, write_self_hosting_review,
         write_trusted_validator_artifact, write_workbench_application_evidence,
         write_workbench_operation_result, write_workbench_projection,
     };
@@ -2373,11 +2409,12 @@ mod tests {
         ActionPacket, ArchitectureKind, BuildLoopState, BuildObjective, CorpusEntry,
         DifferentialDifference, DifferentialReport, ExecutionRecord, ExecutionStatus,
         FrozenCorpusManifest, NodeId, NodeRef, ObjectiveStatus, OutcomeProofContract,
-        PromotionDisposition, PromotionStatus, RepositoryFactKind, Reversibility,
-        SelfHostingPromotion, SelfHostingReview, SourceRef, TermId, TermRef, TermVersion,
-        TrustedValidatorArtifact, ValidationResult, WorkbenchApplicationEvidence,
-        WorkbenchMutation, WorkbenchMutationProposal, WorkbenchOperationDisposition,
-        WorkbenchOperationResult, WorkbenchProjection,
+        PromotionDisposition, PromotionStatus, QuestionId, RepositoryFactKind, ResolutionAuthority,
+        ResolutionBudget, ResolutionDisposition, ResolutionHumanAction, ResolutionPacket,
+        ResolutionQuestionClass, Reversibility, SelfHostingPromotion, SelfHostingReview, SourceRef,
+        TermId, TermRef, TermVersion, TrustedValidatorArtifact, ValidationResult,
+        WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
+        WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
     };
 
     const TERM: &str = r#"+++
@@ -2504,6 +2541,52 @@ The evaluation explicitly tests the requirement.
             contract,
             read_outcome_proof_contract(root.path(), &contract.goal)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resolution_packet_round_trips_through_git_backed_packet_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let question = QuestionId::new("blueprint.question.packet")?;
+        let packet = ResolutionPacket {
+            question: question.clone(),
+            why_it_matters: "Protects a bounded compiler decision.".to_owned(),
+            affected_dependency_cone: Vec::new(),
+            dependency_root: NodeRef {
+                id: NodeId::new("blueprint.node.root")?,
+                version: TermVersion::new(1)?,
+            },
+            question_class: ResolutionQuestionClass::Technical,
+            required_authority: ResolutionAuthority::Evidence,
+            evidence_sought: vec!["fixture".to_owned()],
+            evidence_obtained: vec!["fixture result".to_owned()],
+            candidate_resolutions: vec!["retain packet".to_owned()],
+            counterexamples: Vec::new(),
+            consequences: Vec::new(),
+            unresolved_uncertainty: Vec::new(),
+            budget: ResolutionBudget {
+                max_tokens: 10,
+                max_wall_clock_seconds: 10,
+                max_tool_calls: 1,
+                max_external_cost_minor: 0,
+            },
+            compute_consumed: ResolutionBudget {
+                max_tokens: 1,
+                max_wall_clock_seconds: 1,
+                max_tool_calls: 0,
+                max_external_cost_minor: 0,
+            },
+            recommended_resolution: Some("retain packet".to_owned()),
+            disposition: ResolutionDisposition::Recommended,
+            stopped_dimensions: Vec::new(),
+            escalation_requirement: None,
+            requested_human_action: ResolutionHumanAction::Confirm,
+        };
+        let bytes = serde_json::to_vec(&packet)?;
+        let path = write_resolution_packet(root.path(), &packet, &bytes)?;
+        assert!(path.ends_with("blueprint.question.packet.json"));
+        assert_eq!(packet, read_resolution_packet(root.path(), &question)?);
         Ok(())
     }
 

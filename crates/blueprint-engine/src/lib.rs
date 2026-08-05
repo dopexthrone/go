@@ -13,11 +13,12 @@ use blueprint_domain::{
     NodeRef, NodeStatus, NovelClaimDisposition, NovelClaimLifecycle, ObservationRequirement,
     OutcomeProofContract, OutcomeProofKind, OutcomeProofRecord, OutcomeProofRelationship,
     OutcomeProofRelationshipKind, PassId, ProjectSource, QualifiedEvidenceRecord, QuestionId,
-    Relationship, ResolutionPacket, ResolvedPhrase, SelfHostingPromotion, SelfHostingReview,
-    SemanticCandidate, SemanticClosure, SemanticClosureClaim, SemanticHole,
-    SemanticInventoryStatus, SemanticTerm, TermId, TermRef, TermVersion, TrustedValidatorArtifact,
-    WorkbenchApplicationEvidence, WorkbenchMutation, WorkbenchMutationProposal,
-    WorkbenchOperationDisposition, WorkbenchOperationResult, WorkbenchProjection,
+    Relationship, ResolutionBudgetDimension, ResolutionDisposition, ResolutionPacket,
+    ResolvedPhrase, SelfHostingPromotion, SelfHostingReview, SemanticCandidate, SemanticClosure,
+    SemanticClosureClaim, SemanticHole, SemanticInventoryStatus, SemanticTerm, TermId, TermRef,
+    TermVersion, TrustedValidatorArtifact, WorkbenchApplicationEvidence, WorkbenchMutation,
+    WorkbenchMutationProposal, WorkbenchOperationDisposition, WorkbenchOperationResult,
+    WorkbenchProjection,
 };
 use blueprint_validation::{ValidationError, validate_goals, validate_graph, validate_registry};
 use serde::Serialize;
@@ -887,7 +888,108 @@ pub fn validate_resolution_packet(packet: &ResolutionPacket) -> Result<(), Engin
             "recommendation is not one of the candidates",
         ));
     }
+    let expected_stops = resolution_budget_stops(packet);
+    if packet.stopped_dimensions != expected_stops {
+        return Err(EngineError::InvalidResolutionPacket(
+            "stopped dimensions do not match consumed budget",
+        ));
+    }
+    match packet.disposition {
+        ResolutionDisposition::Recommended => {
+            if packet.recommended_resolution.is_none() || !packet.stopped_dimensions.is_empty() {
+                return Err(EngineError::InvalidResolutionPacket(
+                    "recommended packet lacks recommendation or exceeded budget",
+                ));
+            }
+            if packet.escalation_requirement.is_some() {
+                return Err(EngineError::InvalidResolutionPacket(
+                    "recommended packet cannot retain escalation requirement",
+                ));
+            }
+        }
+        ResolutionDisposition::BudgetStopped => {
+            if packet.stopped_dimensions.is_empty() || packet.recommended_resolution.is_some() {
+                return Err(EngineError::InvalidResolutionPacket(
+                    "budget-stopped packet must stop without recommendation",
+                ));
+            }
+        }
+        ResolutionDisposition::Escalated => {
+            if packet.recommended_resolution.is_some()
+                || packet
+                    .escalation_requirement
+                    .as_ref()
+                    .is_none_or(|requirement| requirement.trim().is_empty())
+            {
+                return Err(EngineError::InvalidResolutionPacket(
+                    "escalated packet lacks required next input or retains recommendation",
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// Returns every resource dimension that exactly exhausted one packet budget.
+pub fn resolution_budget_stops(packet: &ResolutionPacket) -> Vec<ResolutionBudgetDimension> {
+    let mut stops = Vec::new();
+    if packet.compute_consumed.max_tokens == packet.budget.max_tokens {
+        stops.push(ResolutionBudgetDimension::Tokens);
+    }
+    if packet.compute_consumed.max_wall_clock_seconds == packet.budget.max_wall_clock_seconds {
+        stops.push(ResolutionBudgetDimension::WallClock);
+    }
+    if packet.compute_consumed.max_tool_calls == packet.budget.max_tool_calls {
+        stops.push(ResolutionBudgetDimension::ToolCalls);
+    }
+    if packet.budget.max_external_cost_minor > 0
+        && packet.compute_consumed.max_external_cost_minor == packet.budget.max_external_cost_minor
+    {
+        stops.push(ResolutionBudgetDimension::ExternalCost);
+    }
+    stops
+}
+
+/// Validates that a packet names exactly the dependency cone of its authoritative root.
+pub fn validate_resolution_packet_dependency_cone(
+    packet: &ResolutionPacket,
+    graph: &GraphState,
+) -> Result<(), EngineError> {
+    validate_resolution_packet(packet)?;
+    let expected = dependency_cone(graph, &packet.dependency_root)?;
+    if packet.affected_dependency_cone != expected {
+        return Err(EngineError::InvalidResolutionPacket(
+            "affected dependency cone differs from authoritative graph traversal",
+        ));
+    }
+    Ok(())
+}
+
+/// Canonically serializes one graph-validated ResolutionPacket for Git-backed persistence.
+pub fn canonical_resolution_packet_bytes(
+    packet: &ResolutionPacket,
+    graph: &GraphState,
+) -> Result<Vec<u8>, EngineError> {
+    validate_resolution_packet_dependency_cone(packet, graph)?;
+    let mut canonical = packet.clone();
+    canonical.evidence_sought.sort();
+    canonical.evidence_sought.dedup();
+    canonical.evidence_obtained.sort();
+    canonical.evidence_obtained.dedup();
+    canonical.candidate_resolutions.sort();
+    canonical.candidate_resolutions.dedup();
+    canonical.counterexamples.sort();
+    canonical.counterexamples.dedup();
+    canonical.consequences.sort();
+    canonical.consequences.dedup();
+    canonical.unresolved_uncertainty.sort();
+    canonical.unresolved_uncertainty.dedup();
+    canonical.stopped_dimensions.sort();
+    canonical.stopped_dimensions.dedup();
+    let mut bytes = serde_json::to_vec(&canonical)
+        .map_err(|error| EngineError::Serialization(error.to_string()))?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// Validates a context-bearing intent frame before it can drive a compiler
@@ -3002,18 +3104,19 @@ mod tests {
         canonical_controlled_goal_compilation_bytes, canonical_decision_kernel_bytes,
         canonical_goal_interaction_bytes, canonical_graph_artifact_bytes,
         canonical_intent_frame_bytes, canonical_outcome_proof_bytes,
-        canonical_workbench_projection_bytes, compare_frozen_corpus, compile_action_packet,
-        compile_chair_rental_decision, compile_controlled_goal_source, compile_goal_proposal,
-        compile_graph, compile_outcome_proof_contract, compile_project,
-        compile_trusted_validator_artifact, compile_workbench_projection,
-        compile_workbench_projection_with_loop, dependency_cone, dependent_goals_for_obligation,
-        evaluate_workbench_mutation, invalidate_intent_correction, invalidate_transitively,
-        lowercase_hex, promote_self_hosting_promotion, qualify_evidence,
+        canonical_resolution_packet_bytes, canonical_workbench_projection_bytes,
+        compare_frozen_corpus, compile_action_packet, compile_chair_rental_decision,
+        compile_controlled_goal_source, compile_goal_proposal, compile_graph,
+        compile_outcome_proof_contract, compile_project, compile_trusted_validator_artifact,
+        compile_workbench_projection, compile_workbench_projection_with_loop, dependency_cone,
+        dependent_goals_for_obligation, evaluate_workbench_mutation, invalidate_intent_correction,
+        invalidate_transitively, lowercase_hex, promote_self_hosting_promotion, qualify_evidence,
         record_self_hosting_promotion, rollback_self_hosting_promotion, select_ready_objective,
         tests_for, unaffected_by, validate_build_objective, validate_compilation_targets,
         validate_decision_kernel, validate_frozen_corpus_manifest, validate_intent_frame,
         validate_intent_frame_set, validate_intent_objective_targets, validate_resolution_packet,
-        validate_self_hosting_review, validate_trusted_validator_artifact, verify_novel_claim,
+        validate_resolution_packet_dependency_cone, validate_self_hosting_review,
+        validate_trusted_validator_artifact, verify_novel_claim,
     };
     use blueprint_domain::{
         ActionPacket, BoundedExperiment, BuildLoopState, BuildObjective, CandidateDisposition,
@@ -3029,11 +3132,12 @@ mod tests {
         LoopDecision, LoopStopReason, NodeId, NodeKind, NodeRef, NodeStatus, NovelClaimDisposition,
         NovelClaimLifecycle, ObjectiveStatus, ObservationRequirement, PassId, ProjectSource,
         PromotionDisposition, QualifiedEvidenceRecord, QuestionId, Relationship,
-        ResolutionAuthority, ResolutionBudget, ResolutionHumanAction, ResolutionPacket,
-        ResolutionQuestionClass, Reversibility, SelfHostingReview, SemanticCandidate,
-        SemanticClosureClaim, SemanticInventoryStatus, SemanticTerm, SourceHash, SourceRef, TermId,
-        TermRef, TermStatus, TermVersion, ValidationResult, WorkbenchMutation,
-        WorkbenchMutationProposal, WorkbenchOperationDisposition,
+        ResolutionAuthority, ResolutionBudget, ResolutionBudgetDimension, ResolutionDisposition,
+        ResolutionHumanAction, ResolutionPacket, ResolutionQuestionClass, Reversibility,
+        SelfHostingReview, SemanticCandidate, SemanticClosureClaim, SemanticInventoryStatus,
+        SemanticTerm, SourceHash, SourceRef, TermId, TermRef, TermStatus, TermVersion,
+        ValidationResult, WorkbenchMutation, WorkbenchMutationProposal,
+        WorkbenchOperationDisposition,
     };
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
@@ -4453,6 +4557,8 @@ mod tests {
     #[test]
     fn resolution_packet_is_bounded_and_recommendation_is_traceable()
     -> Result<(), Box<dyn std::error::Error>> {
+        let graph = graph()?;
+        let dependency_root = graph.nodes[0].reference();
         let budget = ResolutionBudget {
             max_tokens: 10_000,
             max_wall_clock_seconds: 60,
@@ -4462,7 +4568,8 @@ mod tests {
         let packet = ResolutionPacket {
             question: QuestionId::new("blueprint.question.resolution")?,
             why_it_matters: "Controls a downstream decision".to_owned(),
-            affected_dependency_cone: Vec::new(),
+            affected_dependency_cone: dependency_cone(&graph, &dependency_root)?,
+            dependency_root,
             question_class: ResolutionQuestionClass::Technical,
             required_authority: ResolutionAuthority::Evidence,
             evidence_sought: vec!["vendor documentation".to_owned()],
@@ -4479,12 +4586,38 @@ mod tests {
                 max_external_cost_minor: 0,
             },
             recommended_resolution: Some("use bounded adapter".to_owned()),
+            disposition: ResolutionDisposition::Recommended,
+            stopped_dimensions: Vec::new(),
+            escalation_requirement: None,
             requested_human_action: ResolutionHumanAction::Confirm,
         };
-        validate_resolution_packet(&packet)?;
+        validate_resolution_packet_dependency_cone(&packet, &graph)?;
+        assert_eq!(
+            canonical_resolution_packet_bytes(&packet, &graph)?,
+            canonical_resolution_packet_bytes(&packet, &graph)?
+        );
         let mut invalid = packet;
         invalid.recommended_resolution = Some("unlisted answer".to_owned());
         assert!(validate_resolution_packet(&invalid).is_err());
+
+        let mut exhausted = invalid;
+        exhausted.recommended_resolution = None;
+        exhausted.compute_consumed.max_tokens = exhausted.budget.max_tokens;
+        exhausted.disposition = ResolutionDisposition::BudgetStopped;
+        exhausted.stopped_dimensions = vec![ResolutionBudgetDimension::Tokens];
+        assert!(validate_resolution_packet_dependency_cone(&exhausted, &graph).is_ok());
+
+        let mut guessed_cone = exhausted;
+        guessed_cone.affected_dependency_cone.clear();
+        assert!(validate_resolution_packet_dependency_cone(&guessed_cone, &graph).is_err());
+
+        let mut escalated = guessed_cone;
+        escalated.affected_dependency_cone = dependency_cone(&graph, &escalated.dependency_root)?;
+        escalated.compute_consumed.max_tokens = 1;
+        escalated.disposition = ResolutionDisposition::Escalated;
+        escalated.stopped_dimensions.clear();
+        escalated.escalation_requirement = Some("obtain human authority".to_owned());
+        assert!(validate_resolution_packet_dependency_cone(&escalated, &graph).is_ok());
         Ok(())
     }
 
