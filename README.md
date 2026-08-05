@@ -1,150 +1,57 @@
-# Blueprint Compiler
+# Go
 
-This repository contains the seed context, signed M0 trusted-source compiler, and implemented
-M1 typed graph and transitive invalidation layer for **Blueprint Compiler**.
+Go is a Rust toolchain for turning a stated outcome into a bounded, reviewable
+delivery path. It keeps definitions, evidence, decisions, validation results,
+and release history in version control.
 
-Blueprint Compiler is a Codex-specific project system that converts human knowledge and desired outcomes into:
+The project is useful where a change must remain understandable after handoff:
+requirements are explicit, dependencies are traceable, incomplete information
+is retained rather than guessed, and a release is accepted only after the
+declared checks pass.
 
-```text
-semantic terms
-→ proof obligations
-→ invariants
-→ decision states
-→ architecture consequences
-→ bounded implementation actions
-→ deterministic validation
-→ accepted Git state
-```
+## What it does
 
-It is not Tattoo AI OS. Tattoo AI OS is the first serious product to be designed and built with it.
+- records versioned terms and governed goals;
+- identifies unresolved or unsupported claims before they guide a change;
+- tracks evidence qualification, dependency cones, and invalidation;
+- creates bounded action packets and validation records;
+- preserves restart-safe continuation records;
+- verifies candidate releases against a frozen corpus before human-approved
+  promotion.
 
-## M0 commands
+## Quick start
 
 ```sh
-cargo run -p blueprint-cli -- init
 cargo run -p blueprint-cli -- term validate
-cargo run -p blueprint-cli -- goal add --help
+cargo test --workspace
 cargo run -p blueprint-cli -- goal compile
-cargo run -p blueprint-cli -- compile
 ```
 
-The authoritative project source is under `.blueprint/`. `compile` emits compact canonical
-JSON. Its `artifact_hash` is SHA-256 over the same canonical payload without the hash field and
-includes the compiler version.
+The source of record lives in [`.blueprint/`](.blueprint/). The compiler code
+lives in [`crates/`](crates/), and the signed design and release record lives in
+[`docs/`](docs/).
 
-Goal readiness and semantic closure are independent. M0 may emit `implementation_ready`, but
-its closure remains explicitly `inventory_status: incomplete` and `closure_claim: provisional`
-until phrase-inventory completeness is deterministically proven.
+## Documentation
 
-To prove locked-term immutability, select an accepted baseline terms directory explicitly:
-
-```sh
-cargo run -p blueprint-cli -- term validate --against /path/to/accepted/.blueprint/terms
-```
-
-The compiled M0 ontology, topology, scoped decisions, and residual holes are in
-[`docs/M0-COMPILED-DESIGN.md`](docs/M0-COMPILED-DESIGN.md).
-The requirement-by-requirement acceptance evidence is in
-[`docs/M0-COMPLETION.md`](docs/M0-COMPLETION.md).
-Signed-boundary provenance is defined in
-[`docs/releases/blueprint-m0-v0.1.0.md`](docs/releases/blueprint-m0-v0.1.0.md).
-`MANIFEST.json` preserves checksums for the original 35-file seed context at Git baseline
-`f3f1e95`; the M0 implementation is derived from that baseline and `Cargo.lock` pins its
-dependencies.
-
-## M1 commands
-
-```sh
-cargo run -p blueprint-cli -- graph compile
-cargo run -p blueprint-cli -- graph depends-on --changed blueprint.transitive-invalidation@1
-cargo run -p blueprint-cli -- graph unaffected-by --changed blueprint.transitive-invalidation@1
-cargo run -p blueprint-cli -- graph tests-for --requirement blueprint.requirement.m1-typed-graph@1
-cargo run -p blueprint-cli -- graph invalidate --changed blueprint.transitive-invalidation@1
-```
-
-Semantic-term and goal nodes are derived from their canonical M0 records. Other typed nodes and
-every addressable edge are explicit under `.blueprint/graph/`. Edge relationship and invalidation
-direction are separate: `from_to`, `to_from`, or `none` decides propagation without relying on an
-English relationship label.
-
-The selected M1 reference change has this exact cone:
-
-```text
-blueprint.transitive-invalidation@1
-├── blueprint.goal.m1-typed-graph-invalidation@1
-└── blueprint.decision.m1-file-authoritative@1
-```
-
-Supplying either dependent as `--target` to `graph invalidate` exercises the stale compilation
-gate and returns a nonzero exit. The compiled M1 ontology, topology, invalidation law, and proof
-obligations are in [`docs/M1-COMPILED-DESIGN.md`](docs/M1-COMPILED-DESIGN.md).
-Requirement-by-requirement evidence is in
-[`docs/M1-COMPLETION.md`](docs/M1-COMPLETION.md), and signed-boundary provenance is defined in
-[`docs/releases/blueprint-m1-v0.2.0.md`](docs/releases/blueprint-m1-v0.2.0.md).
-
-## M2 Codex-native `/goal`
-
-The repository-local `/goal` skill is at `.codex/skills/goal/SKILL.md`. Its MCP registration is
-at `.codex/config.toml`; the server is the local `blueprint-mcp` binary and communicates over
-newline-delimited JSON-RPC stdio.
-
-The five lifecycle tools are:
-
-```text
-blueprint_create_goal
-blueprint_compile_goal
-blueprint_get_blocking_questions
-blueprint_answer_question
-blueprint_status
-```
-
-M2 writes only typed goal records and derived `.blueprint/compilations/` artifacts. It does not
-expose arbitrary graph mutation, arbitrary file writes, model access, or code generation. The
-compiled M2 contract is in [`docs/M2-COMPILED-DESIGN.md`](docs/M2-COMPILED-DESIGN.md).
-
-Evidence is in [`docs/M2-COMPLETION.md`](docs/M2-COMPLETION.md), with signed provenance in
-[`docs/releases/blueprint-m2-v0.3.0.md`](docs/releases/blueprint-m2-v0.3.0.md).
+- [Overview](docs/OVERVIEW.md)
+- [Getting started](docs/GETTING-STARTED.md)
+- [Architecture checkpoint](docs/ARCHITECTURE-CHECKPOINT.md)
+- [Outcome rails](docs/OUTCOME-CENTRIC-RAILS.md)
+- [Long-horizon goal](docs/LONG-HORIZON-GOAL.md)
 
 ## Validation
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p blueprint-cli -- term validate
 ```
 
-M0 and M1 remain independent of model clients, network runtimes, databases, MCP servers, Codex
-skills, hooks, UI, code generators, and Tattoo AI OS dependencies. M2 adds only its local
-Codex-specific MCP and skill boundary.
+## Status
 
-## Governing architecture
-
-```text
-Git-backed semantic source
-        ↓
-Rust compiler
-        ↓
-SQLite graph projection
-        ↓
-compiled decisions
-        ↓
-bounded action packets
-        ↓
-Codex execution
-        ↓
-deterministic validators
-        ↓
-accepted Git state
-```
-
-SQLite is a future rebuildable projection. It is not implemented in M0 or M1. Git-backed
-semantic and graph records remain authoritative.
-
-## Important distinction
-
-The compiler has two modes:
-
-- **Expansion:** construct the maximum credible possibility space.
-- **Commitment:** select the smallest defensible implementation path supported by evidence.
-
-The blueprint defines possibilities. Evidence earns implementation.
+The current signed checkpoint proves the compiler gates for intent lineage,
+term inventory, qualified evidence, novel-claim verification, bounded
+resolution, restart continuity, bounded execution repair, and frozen-corpus
+self-hosting. Live integrations and real-world outcomes remain separate
+evidence objectives.
