@@ -6,12 +6,12 @@ The compiler flags terms that still need a definition and claims that still need
 
 ## Try it
 
-Run this from the repository root with stable Rust and Cargo installed.
+Run these commands from the repository root with stable Rust and Cargo installed.
 
 ```sh
 cargo run -p blueprint-cli -- term validate
 cargo run -p blueprint-cli -- goal compile
-cargo test --workspace
+cargo test -p blueprint-cli --test cli
 ```
 
 The example lives in [`.blueprint/`](.blueprint/). Start with [Getting started](docs/GETTING-STARTED.md) for more commands or the [overview](docs/OVERVIEW.md) for the design.
